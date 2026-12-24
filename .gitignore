@@ -24,3 +24,9 @@
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+
+# ChartLab scanner runtime outputs (persisted separately by the Actions workflow)
+/trade_engine/state/
+/trade_engine/reports/
+

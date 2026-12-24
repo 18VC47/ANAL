@@ -58,7 +58,7 @@ def fetch_history(series, resolution, start, end):
         if start <= t < end:
             out[t] = {"t":t,"o":float(x["open"]),"h":float(x["high"]),
                       "l":float(x["low"]),"c":float(x["close"]),
-                      "v":float(x.get("volume",0))}
+                      "v":float(x.get("volume") or 0)}
     return [out[k] for k in sorted(out)]
 
 def ema(vals, n):

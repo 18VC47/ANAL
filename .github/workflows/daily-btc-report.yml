@@ -1,0 +1,34 @@
+name: ChartLab Daily BTC Report
+on:
+  workflow_dispatch:
+  schedule:
+    # 09:00 IST = 03:30 UTC. GitHub-hosted runner; laptop can be OFF.
+    - cron: '30 3 * * *'
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Generate analysis and send email
+        env:
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+          GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          COINALYZE_API_KEY: ${{ secrets.COINALYZE_API_KEY }}
+        run: python daily_analysis.py
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chartlab-btc-report
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30

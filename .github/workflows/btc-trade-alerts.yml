@@ -1,0 +1,54 @@
+name: ChartLab BTC Trade Alerts
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Best-effort cadence only: GitHub may delay or skip scheduled runs.
+    - cron: '*/5 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: chartlab-btc-trade-alerts
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run one BTC scan
+        working-directory: trade_engine
+        env:
+          GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+          MAX_EMAILS_PER_DAY: '4'
+          MIN_RR: '2.0'
+          PREFERRED_RR: '3.0'
+          HISTORY_DAYS: '120'
+        run: python live_scanner.py --once
+
+      - name: Persist journal and backtest
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f trade_engine/state/market_journal.json trade_engine/reports/latest_backtest.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: persist ChartLab BTC scan state"
+            git push origin HEAD:main
+          else
+            echo "No scan state changes to persist."
+          fi

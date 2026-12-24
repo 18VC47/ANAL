@@ -1,4 +1,4 @@
-name: ChartLab ICT MTF 120D Backtest
+name: ChartLab MTF Trend Pullback v2 Backtest
 on:
   workflow_dispatch:
 permissions:
@@ -14,11 +14,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run 120-day multi-timeframe ICT backtest
+      - name: Run 120-day MTF trend-pullback backtest
         working-directory: trade_engine
         run: python ict_mtf_backtest.py
       - uses: actions/upload-artifact@v4
         with:
-          name: ict-mtf-backtest-120d
+          name: mtf-trend-pullback-v2-120d
           path: trade_engine/ict_mtf_backtest_120d.json
           retention-days: 30

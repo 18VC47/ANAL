@@ -1,0 +1,37 @@
+name: ChartLab Delta BTC Futures Backtest
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Historical days
+        required: true
+        default: "180"
+      usd_inr:
+        description: USD-INR conversion assumption (INR per USD)
+        required: true
+        default: "86"
+permissions:
+  contents: read
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Delta BTCUSD perpetual research backtest
+        env:
+          BACKTEST_DAYS: ${{ inputs.days }}
+          USD_INR_ASSUMPTION: ${{ inputs.usd_inr }}
+        run: python trade_engine/delta_futures_backtest.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delta-btc-futures-backtest
+          path: |
+            delta_btc_futures_backtest.json
+            delta_btc_futures_trades.csv
+          retention-days: 30

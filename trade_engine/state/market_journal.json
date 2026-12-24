@@ -1,6 +1,13 @@
 {
-  "sent": {},
-  "last_scan": "2026-12-25T03:07:53.571142+05:30",
+  "sent": {
+    "2026-12-25": [
+      {
+        "key": "watch:5m:LONG:FVG:48453.6",
+        "time": "2026-12-25T03:26:23.206990+05:30"
+      }
+    ]
+  },
+  "last_scan": "2026-12-25T03:26:22.141688+05:30",
   "snapshots": [
     {
       "time": "2026-12-25T03:07:53.571133+05:30",
@@ -50,6 +57,59 @@
         "45m": {
           "price": 48593.35,
           "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        }
+      }
+    },
+    {
+      "time": "2026-12-25T03:26:22.141674+05:30",
+      "timeframes": {
+        "5m": {
+          "price": 48585.27,
+          "trend": "Neutral",
+          "bias": "Neutral",
+          "event": "No confirmed swing break"
+        },
+        "15m": {
+          "price": 48478.28,
+          "trend": "Neutral",
+          "bias": "Neutral",
+          "event": "No confirmed swing break"
+        },
+        "30m": {
+          "price": 48503.1,
+          "trend": "Neutral",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "1h": {
+          "price": 48593.35,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "2h": {
+          "price": 48363.15,
+          "trend": "Bullish",
+          "bias": "Neutral",
+          "event": "Bullish BOS candidate"
+        },
+        "4h": {
+          "price": 48363.15,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "1d": {
+          "price": 47067.71,
+          "trend": "Bearish",
+          "bias": "Neutral",
+          "event": "No confirmed swing break"
+        },
+        "45m": {
+          "price": 48478.28,
+          "trend": "Neutral",
           "bias": "Bullish",
           "event": "No confirmed swing break"
         }

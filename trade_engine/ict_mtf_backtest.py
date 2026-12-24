@@ -22,6 +22,10 @@ SLIP_BPS = 2.0
 RR = 2.0
 MAX_HOLD_5M = 48
 MAX_RISK_PCT = 0.015
+# INR examples: fixed ₹10,000 notional and ₹100 stop-risk budget, capped at ₹10,000.
+REPORT_NOTIONAL_INR = 10000.0
+RISK_BUDGET_INR = 100.0
+MAX_NOTIONAL_INR = 10000.0
 
 def fetch_5m():
     end = int(time.time() * 1000)
@@ -191,18 +195,51 @@ def main():
                 outcome="LOSS"; exit_price=stop; exit_i=n; break
             if tp:
                 outcome="WIN"; exit_price=target; exit_i=n; break
-        gross=(exit_price-entry)*(1 if side=="LONG" else -1)/entry
-        net=gross-2*(FEE_BPS+SLIP_BPS)/10000
-        net_r=net*entry/risk
-        trades.append({"side":side,"entry_time_utc":datetime.fromtimestamp(m5[k+1]["t"]/1000,timezone.utc).isoformat(),"entry":round(entry,2),"sl":round(stop,2),"tp":round(target,2),"exit":round(exit_price,2),"outcome":outcome,"net_R":round(net_r,3),"net_pct":round(net*100,4)})
+        gross_pct=(exit_price-entry)*(1 if side=="LONG" else -1)/entry
+        cost_pct=2*(FEE_BPS+SLIP_BPS)/10000
+        net_pct=gross_pct-cost_pct
+        net_r=net_pct*entry/risk
+        pnl_gross=REPORT_NOTIONAL_INR*gross_pct
+        costs=REPORT_NOTIONAL_INR*cost_pct
+        pnl_net=pnl_gross-costs
+        risk_notional=min(RISK_BUDGET_INR/(risk/entry),MAX_NOTIONAL_INR)
+        risk_gross=risk_notional*gross_pct
+        risk_costs=risk_notional*cost_pct
+        trades.append({
+            "trade_number":len(trades)+1,"side":side,
+            "entry_time_utc":datetime.fromtimestamp(m5[k+1]["t"]/1000,timezone.utc).isoformat(),
+            "exit_time_utc":datetime.fromtimestamp(m5[exit_i]["t"]/1000,timezone.utc).isoformat(),
+            "entry":round(entry,2),"sl":round(stop,2),"tp":round(target,2),"exit":round(exit_price,2),
+            "exit_reason":{"WIN":"TP_HIT","LOSS":"SL_HIT","TIME":"TIME_EXIT"}[outcome],
+            "outcome":outcome,"net_result":"PROFIT" if pnl_net>0 else ("LOSS" if pnl_net<0 else "BREAKEVEN"),
+            "gross_move_pct":round(gross_pct*100,4),"cost_pct_round_trip":round(cost_pct*100,4),
+            "net_pct":round(net_pct*100,4),"net_R":round(net_r,3),
+            "fixed_10000_inr":{"position_notional_inr":REPORT_NOTIONAL_INR,"gross_pnl_inr":round(pnl_gross,2),"fees_slippage_inr":round(costs,2),"net_pnl_inr":round(pnl_net,2)},
+            "risk_100_inr_model":{"risk_budget_inr":RISK_BUDGET_INR,"position_notional_inr":round(risk_notional,2),"notional_cap_inr":MAX_NOTIONAL_INR,"gross_pnl_inr":round(risk_gross,2),"fees_slippage_inr":round(risk_costs,2),"net_pnl_inr":round(risk_gross-risk_costs,2)}
+        })
         i=exit_i+1
-    wins=[t for t in trades if t["net_R"]>0]
-    losses=[t for t in trades if t["net_R"]<=0]
-    gp=sum(t["net_R"] for t in wins); gl=abs(sum(t["net_R"] for t in losses))
-    eq=peak=1.0; maxdd=0.0
+    profitable=[t for t in trades if t["fixed_10000_inr"]["net_pnl_inr"]>0]
+    unprofitable=[t for t in trades if t["fixed_10000_inr"]["net_pnl_inr"]<0]
+    tp_hits=sum(t["outcome"]=="WIN" for t in trades)
+    sl_hits=sum(t["outcome"]=="LOSS" for t in trades)
+    timeouts=sum(t["outcome"]=="TIME" for t in trades)
+    total_gross=sum(t["fixed_10000_inr"]["gross_pnl_inr"] for t in trades)
+    total_costs=sum(t["fixed_10000_inr"]["fees_slippage_inr"] for t in trades)
+    total_net=sum(t["fixed_10000_inr"]["net_pnl_inr"] for t in trades)
+    net_wins=sum(max(0,t["fixed_10000_inr"]["net_pnl_inr"]) for t in trades)
+    net_losses=abs(sum(min(0,t["fixed_10000_inr"]["net_pnl_inr"]) for t in trades))
+    pf=net_wins/net_losses if net_losses else None
+    equity=peak=REPORT_NOTIONAL_INR
+    maxdd=0.0
     for t in trades:
-        eq*=1+t["net_pct"]/100; peak=max(peak,eq); maxdd=max(maxdd,(peak-eq)/peak)
-    result={"strategy":"MTF Trend Pullback v2","symbol":"BTCUSDT","period_days":DAYS,"first_candle_utc":datetime.fromtimestamp(m5[0]["t"]/1000,timezone.utc).isoformat(),"last_candle_utc":datetime.fromtimestamp(m5[-1]["t"]/1000,timezone.utc).isoformat(),"completed_5m_candles":len(m5),"timeframes":["4H","1H","15m","5m"],"rules":"4H EMA50/200 regime; 1H EMA20/50 confirmation; 15m EMA20/50 pullback and reclaim with RSI + prior candle breakout; first post-setup 5m break confirmation; next 5m open entry; 6-bar 15m swing stop plus 0.12 ATR; fixed 2R; 4h time stop; fees/slippage included; no overlapping positions.","trades":len(trades),"wins":len(wins),"losses":len(losses),"timeouts":sum(t["outcome"]=="TIME" for t in trades),"win_rate_pct":round(100*len(wins)/len(trades),2) if trades else 0,"net_profit_factor":round(gp/gl,3) if gl else None,"net_R":round(sum(t["net_R"] for t in trades),3),"net_return_pct":round((eq-1)*100,2),"max_drawdown_pct":round(maxdd*100,2),"fees_bps_per_side":FEE_BPS,"slippage_bps_per_side":SLIP_BPS,"skipped_counts":skip,"trades_detail":trades}
+        equity+=t["fixed_10000_inr"]["net_pnl_inr"]
+        peak=max(peak,equity)
+        if peak>0: maxdd=max(maxdd,(peak-equity)/peak)
+    side_stats={}
+    for direction in ("LONG","SHORT"):
+        subset=[t for t in trades if t["side"]==direction]
+        side_stats[direction]={"trades":len(subset),"profitable_trades":sum(t["fixed_10000_inr"]["net_pnl_inr"]>0 for t in subset),"tp_hits":sum(t["outcome"]=="WIN" for t in subset),"net_pnl_inr_on_10000_notional":round(sum(t["fixed_10000_inr"]["net_pnl_inr"] for t in subset),2)}
+    result={"strategy":"MTF Trend Pullback v2 - Detailed INR P&L","symbol":"BTCUSDT","period_days":DAYS,"first_candle_utc":datetime.fromtimestamp(m5[0]["t"]/1000,timezone.utc).isoformat(),"last_candle_utc":datetime.fromtimestamp(m5[-1]["t"]/1000,timezone.utc).isoformat(),"completed_5m_candles":len(m5),"timeframes":["4H","1H","15m","5m"],"rules":"4H EMA50/200 regime; 1H EMA20/50 confirmation; 15m EMA20/50 pullback and reclaim with RSI + prior candle breakout; first post-setup 5m break confirmation; next 5m open entry; 6-bar 15m swing stop plus 0.12 ATR; fixed 2R; 4h time stop; fees/slippage included; no overlapping positions.","trades":len(trades),"tp_hits":tp_hits,"sl_hits":sl_hits,"timeouts":timeouts,"profitable_trades_after_costs":len(profitable),"losing_trades_after_costs":len(unprofitable),"net_profitable_trade_rate_pct":round(100*len(profitable)/len(trades),2) if trades else 0,"tp_hit_rate_pct":round(100*tp_hits/len(trades),2) if trades else 0,"net_profit_factor_on_10000_inr_notional":round(pf,3) if pf is not None else None,"fixed_10000_inr_per_trade_summary":{"position_notional_inr":REPORT_NOTIONAL_INR,"gross_pnl_inr":round(total_gross,2),"fees_slippage_inr":round(total_costs,2),"net_pnl_inr":round(total_net,2),"starting_capital_example_inr":REPORT_NOTIONAL_INR,"ending_equity_example_inr":round(REPORT_NOTIONAL_INR+total_net,2),"return_on_starting_capital_pct":round(total_net/REPORT_NOTIONAL_INR*100,2),"max_drawdown_pct":round(maxdd*100,2)},"risk_100_inr_model":{"risk_budget_per_trade_inr":RISK_BUDGET_INR,"max_position_notional_inr":MAX_NOTIONAL_INR,"net_pnl_inr":round(sum(t["risk_100_inr_model"]["net_pnl_inr"] for t in trades),2),"note":"Position notional is sized from ₹100 stop-risk budget and capped at ₹10,000; actual stop risk may be below ₹100 due to cap."},"side_stats":side_stats,"fees_bps_per_side":FEE_BPS,"slippage_bps_per_side":SLIP_BPS,"skipped_counts":skip,"pnl_method":"Every trade shows gross P&L, round-trip fees/slippage, and net P&L for ₹10,000 fixed position notional. Separate ₹100 stop-risk sizing is capped at ₹10,000 notional. No leverage, funding, tax, or INR/USD conversion cost included.","trades_detail":trades}
     with open("ict_mtf_backtest_120d.json","w") as f: json.dump(result,f,indent=2)
     print("ICT_MTF_BACKTEST_RESULT="+json.dumps({k:v for k,v in result.items() if k!="trades_detail"}))
 

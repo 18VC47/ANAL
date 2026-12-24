@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""BTC setup scanner. Supports continuous local mode and one-shot CI mode."""
-import argparse, json, os, time, traceback
+"""One-shot GitHub Actions / continuous local BTC research scanner."""
+import argparse
+import json
+import os
+import time
+import traceback
 from datetime import datetime
 from config import SCAN_INTERVAL_SECONDS, HISTORY_DAYS, REPORT_DIR, IST
 from market_data import load_live_timeframes, fetch_history
-from strategy_engine import find_setups, analyse_timeframe
+from strategy_engine import find_setups, find_watchlist, analyse_timeframe
 from backtester import run_backtest
 from market_journal import Journal
-from email_alerts import send_signal
+from email_alerts import send_signal, send_watchlist
 
 
 def run_once(journal):
@@ -22,34 +26,46 @@ def run_once(journal):
         os.makedirs(REPORT_DIR, exist_ok=True)
         with open(os.path.join(REPORT_DIR, 'latest_backtest.json'), 'w', encoding='utf-8') as f:
             json.dump(bt, f, indent=2)
-    bt = journal.data.get('backtest') or {'status': 'not_run', 'trades': 0, 'win_rate_pct': 0}
+    bt = journal.data.get('backtest') or {'status': 'not_run', 'trades': 0}
     snapshots = {tf: analyse_timeframe(c, tf) for tf, c in data.items() if len(c) >= 80}
     journal.record_snapshot({
         'time': datetime.now(IST).isoformat(),
-        'timeframes': {
-            tf: {'price': v['price'], 'trend': v['trend'], 'bias': v['bias'], 'event': v['event']}
-            for tf, v in snapshots.items() if v
-        }
+        'timeframes': {tf: {'price': v['price'], 'trend': v['trend'], 'bias': v['bias'], 'event': v['event']}
+                       for tf, v in snapshots.items() if v}
     })
-    if bt.get('status') != 'complete' or bt.get('trades', 0) < 10 or (bt.get('net_profit_factor') or 0) < 1.05:
-        print('Alerts paused: historical baseline has insufficient trades or weak profit factor.', bt)
-        return
-    setups = find_setups(data)
-    for signal in setups:
-        if signal['rr'] < 2 or signal['score'] < 4:
-            continue
-        if not journal.can_send(signal['signal_key']):
-            continue
-        send_signal(signal, bt)
-        journal.mark_sent(signal['signal_key'])
-        print('Sent', signal['side'], signal['timeframe'], signal['rr'])
-        break
-    print('Scan complete:', datetime.now(IST).isoformat(), 'candidates=', len(setups))
+
+    # Confirmed trade emails remain gated by the historical baseline.
+    baseline_ok = (bt.get('status') == 'complete' and bt.get('trades', 0) >= 10
+                   and (bt.get('net_profit_factor') or 0) >= 1.05)
+    sent_this_scan = False
+    if baseline_ok:
+        for signal in find_setups(data):
+            if signal['rr'] < 2 or signal['score'] < 3 or not journal.can_send(signal['signal_key']):
+                continue
+            send_signal(signal, bt)
+            journal.mark_sent(signal['signal_key'])
+            sent_this_scan = True
+            print('Sent confirmed trade:', signal['side'], signal['timeframe'], signal['rr'])
+            break
+    else:
+        print('Confirmed trade emails paused by baseline gate:', bt)
+
+    # Watchlist is a conditional WAIT alert, not an instruction to enter.
+    # It shares the same daily cap and dedupe journal as trade emails.
+    if not sent_this_scan:
+        for idea in find_watchlist(data):
+            if not journal.can_send(idea['signal_key']):
+                continue
+            send_watchlist(idea)
+            journal.mark_sent(idea['signal_key'])
+            print('Sent conditional watchlist:', idea['side'], idea['timeframe'])
+            break
+    print('Scan complete:', datetime.now(IST).isoformat())
 
 
 def main():
-    parser = argparse.ArgumentParser(description='ChartLab BTC research alert scanner')
-    parser.add_argument('--once', action='store_true', help='run one scan and exit (for GitHub Actions)')
+    parser = argparse.ArgumentParser(description='ChartLab BTC research scanner')
+    parser.add_argument('--once', action='store_true', help='run one scan and exit')
     args = parser.parse_args()
     journal = Journal()
     if args.once:

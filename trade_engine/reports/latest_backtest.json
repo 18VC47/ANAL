@@ -1,0 +1,14 @@
+{
+  "status": "complete",
+  "strategy": "15m EMA20/EMA50 pullback + completed-candle momentum confirmation",
+  "trades": 383,
+  "wins": 134,
+  "losses": 249,
+  "win_rate_pct": 34.99,
+  "net_profit_factor": 0.72,
+  "net_return_pct": -31.46,
+  "max_drawdown_pct": 35.1,
+  "fees_bps_per_side": 5.0,
+  "slippage_bps_per_side": 2.0,
+  "warning": "Historical simulation only; baseline is not proof of future edge. Conservative same-bar stop-first handling."
+}

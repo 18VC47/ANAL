@@ -1,0 +1,74 @@
+{
+  "sent": {},
+  "last_scan": "2026-12-25T03:07:53.571142+05:30",
+  "snapshots": [
+    {
+      "time": "2026-12-25T03:07:53.571133+05:30",
+      "timeframes": {
+        "5m": {
+          "price": 48477.98,
+          "trend": "Bearish",
+          "bias": "Neutral",
+          "event": "No confirmed swing break"
+        },
+        "15m": {
+          "price": 48503.1,
+          "trend": "Neutral",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "30m": {
+          "price": 48503.1,
+          "trend": "Neutral",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "1h": {
+          "price": 48593.35,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "2h": {
+          "price": 48363.15,
+          "trend": "Bullish",
+          "bias": "Neutral",
+          "event": "Bullish BOS candidate"
+        },
+        "4h": {
+          "price": 48363.15,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "1d": {
+          "price": 47067.71,
+          "trend": "Bearish",
+          "bias": "Neutral",
+          "event": "No confirmed swing break"
+        },
+        "45m": {
+          "price": 48593.35,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        }
+      }
+    }
+  ],
+  "backtest": {
+    "status": "complete",
+    "strategy": "15m EMA20/EMA50 pullback + completed-candle momentum confirmation",
+    "trades": 383,
+    "wins": 134,
+    "losses": 249,
+    "win_rate_pct": 34.99,
+    "net_profit_factor": 0.72,
+    "net_return_pct": -31.46,
+    "max_drawdown_pct": 35.1,
+    "fees_bps_per_side": 5.0,
+    "slippage_bps_per_side": 2.0,
+    "warning": "Historical simulation only; baseline is not proof of future edge. Conservative same-bar stop-first handling."
+  },
+  "backtest_date": "2026-12-25"
+}

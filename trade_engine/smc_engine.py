@@ -1045,6 +1045,70 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             min_rr=min_rr, confluences=["HTF_DAILY_SWEEP", "MSS"],
         ))
 
+    # POI 5: external PDH/PDL/EQH/EQL sweep, first post-sweep swing break, then POI retest.
+    external_sweeps = [sweep for sweep in sweeps if sweep.get("external")]
+    stage_counts["poi5_external_sweeps"] = len(external_sweeps)
+    for sweep in external_sweeps:
+        mss = _first_external_sweep_choch(candles, structure, sweep, max_wait=sweep_wait)
+        if mss is None:
+            continue
+        stage_counts["poi5_first_swing_choch"] += 1
+        side, mss_index = sweep["side"], mss["index"]
+        # Select the nearest opposing candle before the first-swing break.
+        source_index = None
+        for j in range(mss_index - 1, max(int(sweep["index"]), mss_index - 9), -1):
+            is_opposite = (_v(candles[j], "c") < _v(candles[j], "o")) if side == "LONG" else (
+                _v(candles[j], "c") > _v(candles[j], "o"))
+            if is_opposite:
+                source_index = j
+                break
+        if source_index is None:
+            continue
+        group_indices = [source_index]
+        group_low, group_high = _v(candles[source_index], "l"), _v(candles[source_index], "h")
+        # Fold adjacent same-colour candles and contained inside bars into one block.
+        for j in range(source_index - 1, max(int(sweep["index"]), source_index - 8), -1):
+            candle = candles[j]
+            same_colour = (_v(candle, "c") < _v(candle, "o")) if side == "LONG" else (
+                _v(candle, "c") > _v(candle, "o"))
+            inside = _v(candle, "h") <= group_high and _v(candle, "l") >= group_low
+            if not (same_colour or inside):
+                break
+            group_indices.insert(0, j)
+            group_low = min(group_low, _v(candle, "l"))
+            group_high = max(group_high, _v(candle, "h"))
+        block = {
+            "kind": "AOB", "side": side, "low": group_low, "high": group_high,
+            "mid": (group_low + group_high) / 2, "created_index": mss_index,
+            "source_index": source_index, "source_start_index": group_indices[0],
+            "source_indices": group_indices, "liquidity_source": sweep["source"],
+            "liquidity_level": sweep["level"],
+        }
+        matching_fvgs = [f for f in fvgs if f["side"] == side
+                         and sweep["index"] < f["created_index"] <= mss_index and _overlap(block, f)]
+        if matching_fvgs:
+            latest_fvg = max(matching_fvgs, key=lambda f: f["created_index"])
+            refined = _overlap(block, latest_fvg)
+            block.update({"kind": "OB_FVG_OVERLAP", "low": refined[0], "high": refined[1],
+                          "mid": (refined[0] + refined[1]) / 2,
+                          "fvg_created_index": latest_fvg["created_index"]})
+        stage_counts["poi5_blocks"] += 1
+        signal = _first_limit_retest_signal(
+            candles, structure, bias, block, side,
+            "POI5_EXTERNAL_SWEEP_MSS_RETEST",
+            "EXTERNAL_LIQUIDITY_SWEEP_FIRST_SWING_CHOCH_POI_RETEST",
+            mss_index, retest_wait, stop_extreme=sweep["extreme"], min_rr=min_rr,
+            confluences=["EXTERNAL_LIQUIDITY", "FIRST_SWING_CHOCH"] +
+                        (["FVG_OVERLAP"] if matching_fvgs else ["ADVANCED_OB"]),
+        )
+        if signal:
+            signal.update({"external_sweep_index": sweep["index"], "external_pool": sweep["source"],
+                           "external_pool_level": sweep["level"], "mss_index": mss_index,
+                           "mss_swing_index": mss["swing_index"],
+                           "block_source_start_index": group_indices[0]})
+            add(signal)
+            stage_counts["poi5_signals"] += 1
+
     diagnostics = {
         "module_candidate_counts": dict(module_counts),
         "stage_counts": dict(stage_counts),
@@ -1052,6 +1116,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
         "aob_count": sum(1 for x in obs if x["kind"] == "AOB"),
         "mitigation_count": len(mitigation), "breaker_count": len(breakers),
         "rejection_block_count": len(rejection_blocks), "reclaim_block_count": len(reclaim_blocks),
+        "equal_liquidity_pool_count": len(detect_equal_liquidity_pools(candles, structure)),
         "idm_event_count": len(idm_events), "liquidity_sweep_count": len(sweeps),
         "structure_event_count": len(structure["events"]),
     }
@@ -1360,7 +1425,8 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
 
     module_names = [
         "POI1_IDM_SWEEP", "POI2_FIRST_OB_BEYOND_IDM", "POI3_LAST_OB_BEFORE_CHOCH",
-        "POI4_BOS_CHOCH_SWEEP", "ADV_AOB_RETEST", "ADV_MITIGATION_RETEST",
+        "POI4_BOS_CHOCH_SWEEP", "POI5_EXTERNAL_SWEEP_MSS_RETEST",
+        "ADV_AOB_RETEST", "ADV_MITIGATION_RETEST",
         "ADV_BREAKER_RETEST", "ADV_REJECTION_RETEST", "ADV_RECLAIM_RETEST",
     ]
     by_module = {name: [] for name in module_names}
@@ -1392,7 +1458,8 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     # Fixed one-position signal arbitration. The rule is identical in raw and
     # PD-filtered variants; no test-segment metric selects the priority.
     priority = [
-        "POI1_IDM_SWEEP", "POI4_BOS_CHOCH_SWEEP", "POI2_FIRST_OB_BEYOND_IDM",
+        "POI1_IDM_SWEEP", "POI5_EXTERNAL_SWEEP_MSS_RETEST",
+        "POI4_BOS_CHOCH_SWEEP", "POI2_FIRST_OB_BEYOND_IDM",
         "POI3_LAST_OB_BEFORE_CHOCH", "ADV_RECLAIM_RETEST", "ADV_BREAKER_RETEST",
         "ADV_MITIGATION_RETEST", "ADV_REJECTION_RETEST", "ADV_AOB_RETEST",
     ]
@@ -1455,10 +1522,10 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "signal_sample": selected[-150:],
         "limitations": [
             "Guardeer-inspired mechanical approximation; discretionary visual judgement is not fully reproducible from OHLCV.",
-            "Four Lecture 6 POIs and five Lecture 7 advanced block modules are separately evaluated.",
+            "Four Lecture 6 POIs, a separate Lecture 5 external-sweep/first-swing-CHoCH module, and five Lecture 7 advanced block modules are independently evaluated.",
             "Premium/Discount is reported as an ablation: raw entries retain HTF bias and 4H alignment; a second portfolio requires discount for longs and premium for shorts.",
             "Mitigation/Breaker/Reclaim are mechanical approximations that need full-video visual validation.",
-            "BPR is detected as opposing FVG overlap; volume imbalance and Last Line of Defence are contextual, not independent entry triggers.",
+            "EQH/EQL pools require two confirmed near-equal swings; external PDH/PDL/EQH/EQL sweeps can trigger the Lecture 5 first-swing CHoCH module. BPR is opposing-FVG overlap; volume imbalance and Last Line of Defence remain contextual.",
             "15M execution only; 1M/5M lower-timeframe refinement is not yet compared.",
             "Binance BTCUSDT spot OHLCV only; no Delta futures funding, mark price, leverage or liquidation model.",
             "Costs are deducted from each trade and fee sensitivity is reported separately.",

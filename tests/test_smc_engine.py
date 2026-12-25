@@ -188,7 +188,7 @@ def test_fill_audit_explains_next_open_rr_and_cost_rejections():
     signals = [
         {"signal_index": 0, "side": "LONG", "stop": 99, "target": 101,
          "planned_rr": 2.0, "poi_module": "POI3"},
-        {"signal_index": 1, "side": "LONG", "stop": 100.3, "target": 103,
+        {"signal_index": 1, "side": "LONG", "stop": 100.7, "target": 103,
          "planned_rr": 2.0, "poi_module": "POI3"},
     ]
     audit = audit_signal_fills(candles, signals, fee_bps=5, slippage_bps=2)

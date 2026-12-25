@@ -1,6 +1,6 @@
 # ChartLab SMC Research Rulebook — Guardeer Lectures 1–9
 
-Status: v2 research specification for `guardeer_smc_v2_poi_modules`.
+Status: v2.1 research specification for `guardeer_smc_v2_1_pd_ablation`.
 Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mechanical approximation of the supplied lecture transcripts, not a reproduction of every discretionary chart decision or a claim of profitability.
 
 ## Lecture-to-rule mapping
@@ -69,7 +69,7 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 - OHLC (high before low) is treated as bearish price-path evidence; OLHC (low before high) as bullish price-path evidence.
 - Daily bias also considers previous-day high/low sweep and reclaim.
 - Dealing range uses a rolling 20-completed-day high/low proxy with EQ/0.5, Premium and Discount.
-- Longs require bullish bias and Discount; shorts require bearish bias and Premium. Opposite 4H structure blocks the candidate; neutral 4H structure is allowed.
+- HTF bias and compatible 4H structure are required for both variants. Premium/Discount is reported as an ablation: raw signals are not hard-gated by PD location; a separate strict subset requires Discount for longs and Premium for shorts.
 - Candle-path examples are hypotheses, not deterministic laws.
 
 ## Mechanical v2 execution rules
@@ -87,6 +87,7 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 ## V2 module IDs
 - `POI1_IDM_SWEEP`, `POI2_FIRST_OB_BEYOND_IDM`, `POI3_LAST_OB_BEFORE_CHOCH`, `POI4_BOS_CHOCH_SWEEP`
 - `ADV_AOB_RETEST`, `ADV_MITIGATION_RETEST`, `ADV_BREAKER_RETEST`, `ADV_REJECTION_RETEST`, `ADV_RECLAIM_RETEST`
+- Each module reports raw and `pd_aligned` signals/trades separately; the portfolio also reports raw and PD-filtered results.
 
 ## Known gaps before live alert activation
 - Validate exact IDM selection, OB grouping and all four POI boundaries against complete visual lecture examples.

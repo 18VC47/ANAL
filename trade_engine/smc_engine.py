@@ -673,8 +673,6 @@ def _market_sweep_signal(candles, structure, bias, index, side, stop_extreme,
     ctx = bias["contexts"][index]
     if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
         return None
-    if not _pd_location_aligned(ctx, side):
-        return None
     if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
         return None
     atr = atr_series(candles[max(0, index - 30):index + 1])[-1]
@@ -695,6 +693,8 @@ def _market_sweep_signal(candles, structure, bias, index, side, stop_extreme,
         "planned_rr": round(reward / risk, 3), "poi_module": module,
         "setup": setup, "liquidity_source": source, "liquidity_level": level,
         "bias": ctx["bias"], "block_type": None,
+        "premium_discount": ctx.get("premium_discount"),
+        "pd_aligned": _pd_location_aligned(ctx, side),
     }
 
 
@@ -708,8 +708,6 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
     for i in range(start, end + 1):
         ctx = bias["contexts"][i]
         if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
-            continue
-        if not _pd_location_aligned(ctx, side):
             continue
         if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
             continue
@@ -741,6 +739,8 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
             "liquidity_source": zone.get("liquidity_source", "POI_RETEST"),
             "liquidity_level": zone.get("liquidity_level"),
             "bias": ctx["bias"], "block_type": zone.get("kind"),
+            "premium_discount": ctx.get("premium_discount"),
+            "pd_aligned": _pd_location_aligned(ctx, side),
             "confluences": confluences or [],
             "zone_created_index": zone["created_index"],
             "zone_source_index": zone.get("source_index"),
@@ -796,6 +796,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     sweeps = detect_liquidity_sweeps(candles, structure, bias)
     signals = []
     module_counts = defaultdict(int)
+    stage_counts = defaultdict(int)
 
     def add(signal):
         if signal:
@@ -809,6 +810,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     for sweep in sweeps:
         if sweep.get("swing_index") not in idm_swings:
             continue
+        stage_counts["poi1_idm_sweep_matches"] += 1
         idm = idm_swings[sweep["swing_index"]]
         key = (idm["index"], sweep["swing_index"], sweep["side"])
         if key in used_idm:
@@ -823,6 +825,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             signal["idm_level"] = idm["level"]
             add(signal)
             used_idm.add(key)
+            stage_counts["poi1_signals"] += 1
 
     # POI 2: IDM is body-close invalidated; use the first valid OB beyond it.
     sorted_obs = sorted(obs, key=lambda x: x["created_index"])
@@ -837,6 +840,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                 break
         if failed_at is None:
             continue
+        stage_counts["poi2_idm_invalidations"] += 1
         first_block = None
         for ob in sorted_obs:
             if ob["created_index"] < failed_at or ob["side"] != side:
@@ -846,9 +850,10 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                 first_block = ob
                 break
         if first_block:
+            stage_counts["poi2_first_blocks"] += 1
             block = {**first_block, "liquidity_source": "IDM_INVALIDATION",
                      "liquidity_level": level}
-            add(_first_limit_retest_signal(
+            signal = _first_limit_retest_signal(
                 candles, structure, bias, block, side,
                 "POI2_FIRST_OB_BEYOND_IDM", "FIRST_OB_AFTER_IDM_FAILURE",
                 first_block["created_index"], retest_wait, min_rr=min_rr,
@@ -856,18 +861,25 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                     first_block, bprs,
                     ["AOB_WITHOUT_FVG"] if first_block["kind"] == "AOB" else ["OB_FVG"],
                 ),
-            ))
+            )
+            add(signal)
+            if signal:
+                stage_counts["poi2_signals"] += 1
 
     # POI 3: last opposing-candle block immediately preceding a confirmed CHoCH.
-    for event in structure["events"]:
-        if event["kind"] not in ("CHOCH_UP", "CHOCH_DOWN"):
-            continue
+    choch_events = [e for e in structure["events"] if e["kind"] in ("CHOCH_UP", "CHOCH_DOWN")]
+    obs_by_created = defaultdict(list)
+    for ob in obs:
+        obs_by_created[ob["created_index"]].append(ob)
+    stage_counts["poi3_choch_events"] = len(choch_events)
+    for event in choch_events:
         side = event["side"]
-        blocks = [o for o in obs if o["side"] == side and o["created_index"] == event["index"]]
+        blocks = [o for o in obs_by_created.get(event["index"], []) if o["side"] == side]
         if not blocks:
             continue
+        stage_counts["poi3_last_ob_blocks"] += 1
         block = max(blocks, key=lambda x: x["source_index"])
-        add(_first_limit_retest_signal(
+        signal = _first_limit_retest_signal(
             candles, structure, bias, block, side,
             "POI3_LAST_OB_BEFORE_CHOCH", "LAST_OB_BEFORE_CHOCH",
             event["index"], retest_wait, min_rr=min_rr,
@@ -875,7 +887,10 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                 block, bprs,
                 ["OB_FVG"] if block["fvg_confluence"] else ["AOB_WITHOUT_FVG"],
             ),
-        ))
+        )
+        add(signal)
+        if signal:
+            stage_counts["poi3_signals"] += 1
 
     # POI 4: sweep of a swing level that was used by a BOS/CHoCH event.
     structure_levels = {
@@ -885,12 +900,15 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     for sweep in sweeps:
         if sweep.get("swing_index") not in structure_levels:
             continue
+        stage_counts["poi4_structure_sweep_matches"] += 1
         signal = _market_sweep_signal(
             candles, structure, bias, sweep["index"], sweep["side"], sweep["extreme"],
             "POI4_BOS_CHOCH_SWEEP", "STRUCTURE_LEVEL_SWEEP_RECLAIM",
             sweep["source"], sweep["level"], min_rr,
         )
         add(signal)
+        if signal:
+            stage_counts["poi4_signals"] += 1
 
     # Advanced block strategy modules. Each block type is evaluated independently.
     for ob in obs:
@@ -935,6 +953,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
 
     diagnostics = {
         "module_candidate_counts": dict(module_counts),
+        "stage_counts": dict(stage_counts),
         "fvg_count": len(fvgs), "bpr_count": len(bprs), "ob_count": len(obs),
         "aob_count": sum(1 for x in obs if x["kind"] == "AOB"),
         "mitigation_count": len(mitigation), "breaker_count": len(breakers),

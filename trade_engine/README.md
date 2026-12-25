@@ -59,6 +59,7 @@ The `smc-research.yml` workflow runs the full pytest suite and BTCUSDT spot back
 - `smc_backtest.json` — overall portfolio, all independent modules, chronological metrics, fill audit and fee sensitivity.
 - `smc_trades.csv` — deterministic one-position portfolio trades.
 - `smc_strategy_trades.csv` — trade-level output for each POI and advanced-block module separately.
+- `smc_pd_filtered_trades.csv` — strict Premium/Discount-aligned portfolio trades.
 
 Important:
 - Long setups require bullish HTF bias and Discount; shorts require bearish bias and Premium. Opposing 4H structure blocks a candidate.

@@ -5,7 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
-    _price_path_direction, _simulate, aggregate_periods, audit_signal_fills, build_bias_context,
+    _pd_location_aligned, _price_path_direction, _simulate, aggregate_periods,
+    audit_signal_fills, build_bias_context,
     confirmed_swings, detect_fvgs, detect_liquidity_sweeps,
     intermediate_swings, map_structure, run_backtest, validate_candles,
 )
@@ -172,11 +173,18 @@ def test_smc_backtest_returns_chronological_research_segments():
         candles.append(bar(i, op, max(op, close) + 0.18, min(op, close) - 0.18, close))
         previous = close
     report = run_backtest(candles)
-    assert report["engine"] == "guardeer_smc_v2_poi_modules"
+    assert report["engine"] == "guardeer_smc_v2_1_pd_ablation"
     assert report["candles"] == len(candles)
     assert set(report["segments"]) == {"research", "validation", "test"}
+    assert set(report["pd_filtered_segments"]) == {"research", "validation", "test"}
+    assert report["pd_filtered_portfolio_signals"] <= report["selected_portfolio_signals"]
+    assert len(report["strategies"]) == 9
     for name in ("research", "validation", "test"):
         assert report["segments"][name]["trades"] == len(report["trades"][name])
+        assert report["pd_filtered_segments"][name]["trades"] == len(report["pd_filtered_trades"][name])
+    for module in report["strategies"].values():
+        assert module["pd_aligned_signals"] <= module["candidate_signals"]
+        assert set(module["pd_aligned"]["segments"]) == {"research", "validation", "test"}
 
 
 def test_fill_audit_explains_rr_and_cost_rejections():
@@ -218,3 +226,19 @@ def test_poi_midpoint_limit_entry_uses_retest_bar_and_stop_first():
     assert trades[0]["entry"] == 100
     assert trades[0]["entry_time"] == candles[0]["t"]
     assert trades[0]["outcome"] == "WIN"
+
+
+def test_premium_discount_is_an_ablation_tag_not_a_signal_gate():
+    assert _pd_location_aligned({"premium_discount": "DISCOUNT"}, "LONG")
+    assert _pd_location_aligned({"premium_discount": "PREMIUM"}, "SHORT")
+    assert not _pd_location_aligned({"premium_discount": "PREMIUM"}, "LONG")
+    assert not _pd_location_aligned({"premium_discount": "DISCOUNT"}, "SHORT")
+
+
+def test_pd_location_is_reported_as_variant_not_hard_gate_in_entry_metadata():
+    from smc_engine import _pd_location_aligned
+
+    assert _pd_location_aligned({"premium_discount": "DISCOUNT"}, "LONG")
+    assert _pd_location_aligned({"premium_discount": "PREMIUM"}, "SHORT")
+    assert not _pd_location_aligned({"premium_discount": "PREMIUM"}, "LONG")
+    assert not _pd_location_aligned({"premium_discount": "DISCOUNT"}, "SHORT")

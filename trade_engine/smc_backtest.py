@@ -35,6 +35,9 @@ def main():
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     trades = [trade for segment in report["trades"].values() for trade in segment]
+    pd_filtered_trades = [
+        trade for segment in report["pd_filtered_trades"].values() for trade in segment
+    ]
     strategy_trades = [
         trade
         for module_data in report["strategies"].values()
@@ -58,6 +61,19 @@ def main():
         writer.writeheader()
         writer.writerows(strategy_trades)
 
+    pd_csv_path = out_dir / "smc_pd_filtered_trades.csv"
+    with pd_csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(pd_filtered_trades)
+
+    def brief(stats):
+        keys = (
+            "trades", "wins", "losses", "win_rate_pct", "profit_factor",
+            "expectancy_r", "total_net_r", "net_return_pct", "max_drawdown_pct",
+        )
+        return {key: stats[key] for key in keys}
+
     print("SMC_BACKTEST_SUMMARY=" + json.dumps({
         "engine": report["engine"],
         "candles": report["candles"],
@@ -67,14 +83,23 @@ def main():
         "strategy_summary": {
             module: {
                 "candidate_signals": data["candidate_signals"],
-                "research": data["segments"]["research"],
-                "validation": data["segments"]["validation"],
-                "test": data["segments"]["test"],
+                "pd_aligned_signals": data["pd_aligned_signals"],
+                "research": brief(data["segments"]["research"]),
+                "validation": brief(data["segments"]["validation"]),
+                "test": brief(data["segments"]["test"]),
+                "pd_aligned": {
+                    "candidate_signals": data["pd_aligned"]["candidate_signals"],
+                    "research": brief(data["pd_aligned"]["segments"]["research"]),
+                    "validation": brief(data["pd_aligned"]["segments"]["validation"]),
+                    "test": brief(data["pd_aligned"]["segments"]["test"]),
+                },
                 "eligible_fills": data["fill_audit"]["eligible_entries"],
                 "high_cost_fills": data["fill_audit"]["eligible_high_cost_entries"],
             }
             for module, data in report["strategies"].items()
         },
+        "pd_filtered_segments": report["pd_filtered_segments"],
+        "pd_filtered_fee_sensitivity_test_segment": report["pd_filtered_fee_sensitivity_test_segment"],
         "fee_sensitivity_test_segment": report["fee_sensitivity_test_segment"],
         "fill_audit": {
             "candidate_signals": report["fill_audit"]["candidate_signals"],
@@ -88,6 +113,7 @@ def main():
         "report": str(report_path),
         "trades_csv": str(csv_path),
         "strategy_trades_csv": str(strategy_csv_path),
+        "pd_filtered_trades_csv": str(pd_csv_path),
     }))
 
 

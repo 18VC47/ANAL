@@ -172,7 +172,7 @@ def test_smc_backtest_returns_chronological_research_segments():
         candles.append(bar(i, op, max(op, close) + 0.18, min(op, close) - 0.18, close))
         previous = close
     report = run_backtest(candles)
-    assert report["engine"] == "guardeer_smc_v1_research"
+    assert report["engine"] == "guardeer_smc_v2_poi_modules"
     assert report["candles"] == len(candles)
     assert set(report["segments"]) == {"research", "validation", "test"}
     for name in ("research", "validation", "test"):
@@ -196,7 +196,7 @@ def test_fill_audit_explains_rr_and_cost_rejections():
     assert audit["eligible_entries"] == 1
     assert audit["eligible_high_cost_entries"] == 1
     assert audit["rejected_by_reason"]["actual_entry_rr_below_1_5"] == 1
-    assert audit["rejected_by_reason"]["round_trip_costs_above_0_25R"] == 1
+    assert audit["rejected_by_reason"]["eligible_high_cost"] == 1
     assert audit["estimated_cost_R"]["min"] is not None
 
 

@@ -9,6 +9,8 @@ on:
       - 'trade_engine/smc_backtest.py'
       - 'trade_engine/SMC_RULEBOOK.md'
       - 'tests/test_smc_engine.py'
+      - 'tests/test_delta_futures_backtest.py'
+      - 'trade_engine/delta_futures_backtest.py'
       - '.github/workflows/smc-research.yml'
 
 permissions:

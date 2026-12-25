@@ -5,9 +5,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
-    _classify_structure_break, _metrics, _pd_location_aligned, _price_path_direction,
-    _simulate, _zone_confluences, aggregate_periods, audit_signal_fills,
-    build_bias_context, confirmed_swings, detect_fvgs, detect_liquidity_sweeps,
+    _classify_structure_break, _first_external_sweep_choch, _metrics,
+    _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
+    aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
+    detect_equal_liquidity_pools, detect_fvgs, detect_liquidity_sweeps,
     intermediate_swings, map_structure, run_backtest, validate_candles,
 )
 
@@ -178,7 +179,7 @@ def test_smc_backtest_returns_chronological_research_segments():
     assert set(report["segments"]) == {"research", "validation", "test"}
     assert set(report["pd_filtered_segments"]) == {"research", "validation", "test"}
     assert report["pd_filtered_portfolio_signals"] <= report["selected_portfolio_signals"]
-    assert len(report["strategies"]) == 9
+    assert len(report["strategies"]) == 10
     for name in ("research", "validation", "test"):
         assert report["segments"][name]["trades"] == len(report["trades"][name])
         assert report["pd_filtered_segments"][name]["trades"] == len(report["pd_filtered_trades"][name])
@@ -290,3 +291,58 @@ def test_bpr_confluence_is_not_available_before_its_formation():
     ]
     assert _zone_confluences(zone, bprs, available_at=15) == ["BPR"]
     assert _zone_confluences(zone, bprs, available_at=10) == []
+
+def test_equal_high_pool_is_only_confirmed_after_both_swings():
+    candles = [bar(i, 100, 102, 98, 100) for i in range(10)]
+    structure = {
+        "short_highs": [
+            {"kind": "STH", "index": 1, "confirm_index": 2, "price": 110.00},
+            {"kind": "STH", "index": 5, "confirm_index": 6, "price": 110.04},
+        ],
+        "short_lows": [],
+    }
+    pools = detect_equal_liquidity_pools(candles, structure, tolerance_bps=5.0)
+    assert len(pools) == 1
+    assert pools[0]["kind"] == "EQH"
+    assert pools[0]["confirm_index"] == 6
+    assert pools[0]["level"] == 110.02
+
+
+def test_external_sweep_choch_uses_first_confirmed_post_sweep_swing():
+    candles = [
+        bar(0, 100, 100.5, 99, 100),
+        bar(1, 100, 101, 97, 99),        # external PDL sweep
+        bar(2, 99, 102, 98, 100),        # first post-sweep swing high
+        bar(3, 100, 101, 99, 100),       # confirms that swing
+        bar(4, 100, 103, 99.5, 102.5),   # body-close through first swing
+        bar(5, 102.5, 104, 101, 103),
+        bar(6, 103, 104, 102, 103.5),
+        bar(7, 103.5, 104, 103, 103.5),
+    ]
+    structure = {
+        "short_highs": [
+            {"kind": "STH", "index": 2, "confirm_index": 3, "price": 102.0},
+            {"kind": "STH", "index": 5, "confirm_index": 6, "price": 104.0},
+        ],
+        "short_lows": [],
+    }
+    sweep = {"index": 1, "side": "LONG", "source": "PDL", "level": 98.0}
+    mss = _first_external_sweep_choch(candles, structure, sweep, max_wait=6)
+    assert mss["kind"] == "EXTERNAL_CHOCH_UP"
+    assert mss["index"] == 4
+    assert mss["swing_index"] == 2
+
+
+def test_equal_low_sweep_requires_wick_through_and_close_back():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(8)]
+    candles[7] = bar(7, 100, 101, 97, 100.5)
+    structure = {
+        "short_highs": [],
+        "short_lows": [
+            {"kind": "STL", "index": 1, "confirm_index": 2, "price": 98.00},
+            {"kind": "STL", "index": 4, "confirm_index": 5, "price": 98.02},
+        ],
+    }
+    contexts = [{"bias": "BULLISH", "pdh": 105, "pdl": 99.5} for _ in candles]
+    events = detect_liquidity_sweeps(candles, structure, {"contexts": contexts})
+    assert any(e["index"] == 7 and e["source"] == "EQUAL_LOW" and e["side"] == "LONG" for e in events)

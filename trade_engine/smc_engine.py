@@ -1389,6 +1389,18 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             add(signal)
             stage_counts["poi5_signals"] += 1
 
+    # Lecture 6 refinement: 15m POI tap -> first 5m swing MSS -> 5m FVG retest.
+    htf_ltf_signals, htf_ltf_diagnostics = _find_htf_ltf_mss_fvg_signals(
+        candles, structure, bias, fvgs,
+        min_rr=min_rr,
+        sweep_wait=sweep_wait,
+        retest_wait=retest_wait,
+        poi_wait=24 * 60 // int(round((int(candles[1]["t"]) - int(candles[0]["t"])) / 60000)),
+    )
+    for signal in htf_ltf_signals:
+        add(signal)
+    stage_counts.update(htf_ltf_diagnostics)
+
     diagnostics = {
         "module_candidate_counts": dict(module_counts),
         "stage_counts": dict(stage_counts),

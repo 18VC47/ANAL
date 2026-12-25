@@ -275,37 +275,51 @@ def run_portfolio(trades, capital, leverage, mark, fx):
         risk_cash=equity*RISK_PCT
         desired_notional=risk_cash/max(stop_fraction,1e-9)
         notional=min(desired_notional,equity*leverage)
-        # BTCUSD lot size floor, using USD notional and INR FX assumption.
-        btc_qty=math.floor((notional/fx/LOT_BTC)*1000)/1000
-        notional=btc_qty*LOT_BTC*tr["entry"]*fx
-        if notional<=0: continue
+        # Convert INR target notional to BTC quantity using entry price and FX.
+        quantity_btc, notional = size_btc_to_inr_notional(notional, tr["entry"], fx, LOT_BTC)
+        if quantity_btc <= 0 or notional <= 0:
+            sizing["below_minimum_lot"] += 1
+            continue
         margin=notional/leverage
-        if margin>equity: continue
+        if margin>equity:
+            sizing["margin_exceeds_equity"] += 1
+            continue
         gross_inr=notional*tr["gross_return"]
         fees_inr=notional*tr["fees_slippage_return"]
         funding_inr=notional*tr["funding_rate_cost_usd_per_usd"]
         net=gross_inr-fees_inr-funding_inr
-        # Liquidation check with OHLC proxy; Delta liquidation is mark-price based.
-        # Do not manufacture liquidation when historical mark data is unavailable.
-        liq=False; liq_px=None
-        entry_usd=tr["entry"]
-        adverse_fraction=(1.0/leverage)-MAINT_MARGIN
-        if adverse_fraction>0:
-            liq_px=entry_usd*(1-adverse_fraction) if tr["side"]=="LONG" else entry_usd*(1+adverse_fraction)
-            adverse=tr["exit"]<=liq_px if tr["side"]=="LONG" else tr["exit"]>=liq_px
-            # Stop should normally close before this; classify only if stop wasn't reached and exit breaches threshold.
-            if adverse and tr["reason"]=="TIME_EXIT":
-                liq=True; liquidations+=1
-                net=-margin
+        # Conservative mark-price liquidation proxy using the full historical mark OHLC
+        # range during the trade. Same-bar event ordering is ambiguous, so mark breach
+        # is treated as liquidation even if traded-price OHLC also touched the stop.
+        liq=False; liq_px=None; liquidation_adjustment=0.0
+        notional_usd = notional / fx
+        mmr = maintenance_margin_rate(notional_usd)
+        liq_px = liquidation_price_proxy(tr["side"], tr["entry"], leverage, mmr)
+        if tr.get("mark_low") is None or tr.get("mark_high") is None:
+            sizing["uncovered_mark_trades"] += 1
+        else:
+            sizing["mark_covered_trades"] += 1
+            if liq_px is not None:
+                mark_breached = (tr["mark_low"] <= liq_px) if tr["side"]=="LONG" else (
+                    tr["mark_high"] >= liq_px)
+                if mark_breached:
+                    liq=True; liquidations+=1
+                    liquidation_adjustment = -margin - net
+                    net=-margin
+        exit_px=liq_px if liq else tr["exit"]
         equity+=net; peak=max(peak,equity)
+        sizing["executed_trades"] += 1
         maxdd=max(maxdd,(peak-equity)/peak if peak>0 else 1)
         rows.append({"side":tr["side"],"entry_time_utc":datetime.fromtimestamp(tr["entry_time"],timezone.utc).isoformat(),
                      "exit_time_utc":datetime.fromtimestamp(tr["exit_time"],timezone.utc).isoformat(),
                      "entry":round(tr["entry"],2),"stop":round(tr["stop"],2),"target":round(tr["target"],2),
-                     "exit":round(tr["exit"],2),"exit_reason":"LIQUIDATION_PROXY" if liq else tr["reason"],
+                     "exit":round(exit_px,2),"exit_reason":"LIQUIDATION_PROXY" if liq else tr["reason"],
+                     "quantity_btc":round(quantity_btc,8),
                      "leverage":leverage,"margin_inr":round(margin,2),"notional_inr":round(notional,2),
                      "gross_pnl_inr":round(gross_inr,2),"fees_slippage_inr":round(fees_inr,2),
-                     "funding_inr":round(funding_inr,2),"net_pnl_inr":round(net,2),
+                     "funding_inr":round(funding_inr,2),
+                     "liquidation_adjustment_inr":round(liquidation_adjustment,2),
+                     "net_pnl_inr":round(net,2),
                      "equity_after_inr":round(equity,2),"liquidation_price_proxy":round(liq_px,2) if liq_px else None})
     wins=sum(max(0,x["net_pnl_inr"]) for x in rows); losses=abs(sum(min(0,x["net_pnl_inr"]) for x in rows))
     return {"starting_capital_inr":capital,"ending_equity_inr":round(equity,2),
@@ -313,7 +327,9 @@ def run_portfolio(trades, capital, leverage, mark, fx):
             "max_drawdown_pct":round(maxdd*100,2),"trades":len(rows),
             "profitable_trades":sum(x["net_pnl_inr"]>0 for x in rows),
             "profit_factor":round(wins/losses,3) if losses else None,
-            "liquidation_proxies":liquidations,"trade_details":rows}
+            "liquidation_proxies":liquidations,"sizing_diagnostics":sizing,
+            "mark_coverage_pct":round(100*sizing["mark_covered_trades"]/sizing["executed_trades"],2) if sizing["executed_trades"] else 0.0,
+            "trade_details":rows}
 
 def main():
     end=int(time.time()); start=end-DAYS*86400
@@ -326,7 +342,7 @@ def main():
     h1=add_indicators(aggregate(m5,3600))
     h4=add_indicators(aggregate(m5,14400))
     d1=add_indicators(aggregate(m5,86400))
-    trades=simulate_trades(m5,m15,h1,h4,d1,mark,map_funding(fraw))
+    trades, signal_diagnostics=simulate_trades(m5,m15,h1,h4,d1,mark,map_funding(fraw))
     results={}
     for cap in CAPITALS:
         for lev in LEVERAGES:
@@ -335,18 +351,19 @@ def main():
          "period_days":DAYS,"candles_5m":len(m5),"mark_candles_5m":len(mark),"funding_observations":len(fraw),
          "first_candle_utc":datetime.fromtimestamp(m5[0]["t"],timezone.utc).isoformat(),
          "last_candle_utc":datetime.fromtimestamp(m5[-1]["t"],timezone.utc).isoformat(),
-         "strategy":"Daily/4H EMA regime + 1H liquidity sweep and CHoCH proxy + 15m displacement FVG + 5m breakout trigger; 2R target; swing/ATR stop; max 4h hold.",
+         "strategy":"Delta-specific Daily/4H EMA regime + 1H sweep/CHoCH proxy + 15m FVG + 5m breakout trigger; this is NOT the Guardeer SMC POI strategy.",
+         "signal_diagnostics":signal_diagnostics,
          "assumptions":{"taker_fee_pct_per_side":TAKER_FEE*100,"gst_on_fees_pct":GST_ON_FEE*100,
           "slippage_bps_per_side":SLIPPAGE_BPS,"maintenance_margin_pct_assumption":MAINT_MARGIN*100,
           "usd_inr_assumption":USD_INR,"lot_btc":LOT_BTC,"risk_per_trade_pct_equity":RISK_PCT*100,
           "leverage_scenarios":LEVERAGES,"capital_scenarios_inr":CAPITALS,
           "funding":"Historical FUNDING:BTCUSD series; positive funding charged to longs and credited to shorts.",
-          "liquidation":"Conservative isolated-margin approximation, NOT Delta's exact tiered liquidation engine. Historical mark-price series is downloaded, but precise intrabar liquidation requires mark-price OHLC alignment and exchange margin tiers."},
+          "liquidation":"Approximate isolated-margin threshold using historical mark-price OHLC and simplified published MMR scaling. Same-bar traded-stop versus mark-liquidation ordering is ambiguous; when both occur inside one 5m bar, this model conservatively assumes liquidation first. Not Delta's exact liquidation engine."},
          "warnings":["Research only. No private API keys, account access or order placement.",
           "Delta BTCUSD settlement is INR and USD_INR_ASSUMPTION is a configurable FX approximation, not historical USD/INR.",
-          "Minimum 0.001 BTC lot can make small-account positions infeasible; rounded down to lot size.",
+          "Minimum 0.001 BTC lot can make small-account positions infeasible; size is rounded down after converting INR notional to BTC at entry price.",
           "Funding series timestamps and units are taken from Delta public history; inspect output counts before relying on funding P&L.",
-          "Liquidation proxy is not exchange-certified; current contract margin tiers may change."],
+          "Liquidation proxy is not exchange-certified; maintenance-margin scaling and product metadata may change."],
          "results":results}
     with open("delta_btc_futures_backtest.json","w") as f: json.dump(out,f,indent=2)
     with open("delta_btc_futures_trades.csv","w") as f:

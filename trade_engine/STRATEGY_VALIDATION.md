@@ -46,7 +46,7 @@ Default Binance spot research assumptions:
 - Costs are charged on entry and exit.
 - Fee sensitivity is reported at 2 / 5 / 10 bps per side with slippage unchanged.
 
-For simple rupee interpretation, every trade is also translated as a **fixed ₹1,000 position notional** and ₹10,000 notional. P&L is additive across trades and does not compound. The report shows gross P&L, estimated fees/slippage and net P&L. It also shows the estimated amount at risk if the stop is hit. A ₹1,000 position is **not** ₹1,000 at risk; stop-risk depends on the stop distance.
+For simple rupee interpretation, every trade is translated as a **fixed ₹1,000 position notional** and ₹10,000 notional. This additive view does not compound. The report also provides a separate illustration of a ₹1,000 starting spot account that deploys its current full balance per sequential trade, with no leverage and no overlapping positions; its equity compounds and resets independently at the start of each validation/test segment. It shows gross P&L, estimated fees/slippage and net P&L, plus the estimated amount at risk if the stop is hit. A ₹1,000 position is **not** ₹1,000 at risk; stop-risk depends on the stop distance.
 
 USDT-to-INR is a static, configurable assumption (--fx-inr-per-usdt, default 92.86) for illustrative quantities only, not a historical FX series. No leverage or funding is applied to the Binance spot POI model.
 
@@ -58,7 +58,7 @@ The workflow also runs the existing 180-day Delta BTCUSD perpetual research mode
 
 The GitHub Actions artifact contains:
 - strategy_validation.json: module-wise training grid, frozen thresholds, validation/test results and fee sensitivity.
-- strategy_validation_trades.csv: trade-by-trade entry/stop/target/exit and rupee P&L for ₹1,000 fixed notional.
+- strategy_validation_trades.csv: trade-by-trade entry/stop/target/exit, fixed-₹1,000-notional rupee P&L, and ₹1,000 starting-account equity trace.
 - delta/delta_btc_futures_backtest.json: separate Delta futures benchmark.
 - delta/delta_btc_futures_trades.csv: Delta per-trade INR accounting.
 

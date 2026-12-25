@@ -1576,6 +1576,11 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         else:
             entry_i = i + 1
             entry = _v(candles[entry_i], "o")
+        # Do not force-close a position early at a train/validation/test boundary.
+        # Require the full holding horizon to fit inside the current segment.
+        if entry_i + max_hold >= end_index:
+            i += 1
+            continue
         stop, target, side = s["stop"], s["target"], s["side"]
         risk = entry - stop if side == "LONG" else stop - entry
         reward = target - entry if side == "LONG" else entry - target

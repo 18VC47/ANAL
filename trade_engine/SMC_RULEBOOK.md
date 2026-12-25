@@ -18,9 +18,10 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 ### Lecture 3 — Structure mapping
 - Three-candle swing: middle candle is a local high/low relative to neighbouring candles.
 - A pivot is available only after its right-hand confirmation candle closes.
-- BOS/CHoCH requires a candle-body close through a previously confirmed swing; wick-only penetration is not confirmation.
-- First qualifying counter-swing after a break is recorded as an IDM candidate.
-- Keep internal swings separate from intermediate/external structure.
+- BOS continuation uses the latest confirmed short-term swing in the active direction and requires a body close beyond it; wick-only penetration is a sweep, not BOS.
+- CHoCH requires a body close through the protected intermediate swing: ITL for a bullish structure or ITH for a bearish structure. Breaking a minor STH/STL while the protected ITH/ITL remains intact is not a CHoCH.
+- First qualifying counter-swing after a confirmed break is recorded as an IDM candidate.
+- Keep internal swings separate from intermediate/external structure; a neutral structure does not authorize a directional setup.
 - STH/STL are short-term pivots; ITH/ITL are nested pivots among confirmed short-term swings.
 - Bullish conditions use the relevant ITL as the protected reference; bearish conditions use the relevant ITH.
 
@@ -77,10 +78,10 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 1. Base data is Binance BTCUSDT 15M spot OHLCV. UTC boundaries are used: 4H, Daily, Monday-start Weekly and calendar Monthly. Only completed HTF bars are exposed to the execution context.
 2. Bias score is 2×Monthly direction + 2×Weekly direction + Daily direction. Score >=2 is bullish, <=-2 bearish, otherwise neutral. This weighting is an engineering proxy, not a formula explicitly supplied by Guardeer.
 3. Daily dealing range is the high/low of the latest 20 completed Daily candles. This is a transparent rolling proxy, not a claim to reproduce every liquidity-anchored dealing range example.
-4. A resting limit is assumed at the midpoint of an OB/AOB/rejection/mitigation/breaker/reclaim zone after the zone is known. It fills only on a later candle that trades through the midpoint and closes directionally beyond it. IDM and BOS/CHoCH sweep entries execute at the next 15M open.
-5. Stops are beyond the full block or sweep extreme plus 0.10×ATR(14). Targets use the nearest known forward liquidity/range boundary. Minimum planned and actual entry R:R is 1.5.
+4. POI retest is first confirmed by a later execution candle touching the midpoint and closing directionally beyond it. Because that rejection is only known at candle close, the mechanical strategy enters at the next 15M open; it does not credit a retrospective midpoint fill on the confirmation candle. IDM and BOS/CHoCH sweep entries also execute at the next 15M open.
+5. Stops are beyond the full block or sweep extreme plus 0.10×ATR(14). Targets use the nearest known forward liquidity/range boundary. Minimum planned R:R is 1.5, and actual R:R is rechecked using the next-bar open; gaps that destroy the required R:R are rejected.
 6. Same-candle stop/target ambiguity resolves stop-first. Stop gaps fill at the worse opening price. Maximum holding period is 96 15M bars.
-7. Fees and slippage are deducted from every simulated trade. High cost relative to stop-risk is a diagnostic, not a blanket filter. Fee sensitivity is reported at 2/5/10 bps per side with the configured slippage held constant.
+7. Fees and slippage are deducted from every simulated trade. High cost relative to stop-risk is a diagnostic, not a blanket filter. Fee sensitivity is reported at 2/5/10 bps per side with configured slippage held constant. Fixed ₹10,000 notional P&L is additive across trades, not compounded; profit factor is undefined (null) when there are no losing trades.
 8. Each module gets independent Research/Validation/Test metrics. A deterministic one-position portfolio comparator resolves same-candle signal collisions by fixed priority. Chronological 60/20/20 segments are diagnostics, not proof of edge.
 9. No parameters are optimised against the final test segment.
 

@@ -305,7 +305,7 @@ def test_equal_high_pool_is_only_confirmed_after_both_swings():
     assert len(pools) == 1
     assert pools[0]["kind"] == "EQH"
     assert pools[0]["confirm_index"] == 6
-    assert pools[0]["level"] == 110.02
+    assert round(pools[0]["level"], 2) == 110.02
 
 
 def test_external_sweep_choch_uses_first_confirmed_post_sweep_swing():

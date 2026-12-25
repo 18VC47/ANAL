@@ -974,22 +974,48 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
         if failed_at is None:
             continue
         stage_counts["poi2_idm_invalidations"] += 1
-        first_block = None
+        def fresh_at_failure(ob):
+            created = int(ob["created_index"])
+            for k in range(created + 1, failed_at + 1):
+                bar = candles[k]
+                close = _v(bar, "c")
+                invalid_zone = close < ob["low"] if side == "LONG" else close > ob["high"]
+                if invalid_zone:
+                    return False
+                if _v(bar, "l") <= ob["high"] and _v(bar, "h") >= ob["low"]:
+                    return False
+            return True
+
+        available_blocks = []
         for ob in sorted_obs:
-            if ob["created_index"] < failed_at or ob["side"] != side:
+            if ob["created_index"] < idm["index"] or ob["side"] != side:
                 continue
             beyond = ob["high"] < level if side == "LONG" else ob["low"] > level
-            if beyond:
-                first_block = ob
-                break
+            if not beyond:
+                continue
+            # A block may have formed during the move through IDM. It is valid
+            # only if its zone was not already mitigated or invalidated before
+            # the IDM failure became confirmed.
+            if ob["created_index"] <= failed_at and fresh_at_failure(ob):
+                available_blocks.append(ob)
+
+        if not available_blocks:
+            # If there was no fresh pre-existing POI, wait for the first new
+            # block beyond IDM that forms after the invalidation close.
+            available_blocks = [
+                ob for ob in sorted_obs
+                if ob["created_index"] > failed_at and ob["side"] == side
+                and (ob["high"] < level if side == "LONG" else ob["low"] > level)
+            ]
+        first_block = min(available_blocks, key=lambda x: x["created_index"]) if available_blocks else None
         if first_block:
             stage_counts["poi2_first_blocks"] += 1
             block = {**first_block, "liquidity_source": "IDM_INVALIDATION",
                      "liquidity_level": level}
             signal = _first_limit_retest_signal(
                 candles, structure, bias, block, side,
-                "POI2_FIRST_OB_BEYOND_IDM", "FIRST_OB_AFTER_IDM_FAILURE",
-                first_block["created_index"], retest_wait, min_rr=min_rr,
+                "POI2_FIRST_OB_BEYOND_IDM", "FIRST_FRESH_OB_BEYOND_IDM",
+                failed_at, retest_wait, min_rr=min_rr,
                 confluences=_zone_confluences(
                     first_block, bprs,
                     ["AOB_WITHOUT_FVG"] if first_block["kind"] == "AOB" else ["OB_FVG"],

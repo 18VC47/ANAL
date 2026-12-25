@@ -115,6 +115,18 @@ def test_weekly_and_monthly_period_boundaries_are_utc_calendar_periods():
     assert monthly[0]["t"] == candles[0]["t"]
 
 
+def test_period_aggregation_supports_complete_five_minute_bars():
+    width = 5 * 60 * 1000
+    candles = [bar(i, 100, 102, 98, 101, width=width) for i in range(48)]
+    four_hour = aggregate_periods(candles, "4h", base_minutes=5)
+    assert len(four_hour) == 1
+    assert four_hour[0]["t"] == candles[0]["t"]
+    assert four_hour[0]["close_t"] == candles[-1]["close_t"]
+    # Automatic timeframe inference in bias context must not assume 15m bars.
+    context = build_bias_context(candles)
+    assert context["contexts"][0]["bias"] == "NEUTRAL"
+
+
 def test_bias_context_uses_only_completed_higher_timeframe_bars():
     candles = []
     previous = 100.0
@@ -156,6 +168,24 @@ def test_next_open_execution_stop_first_and_costs():
     assert trades[0]["outcome"] == "LOSS"
     assert trades[0]["exit"] == 99
     assert trades[0]["fixed_10000_inr"]["fees_slippage_inr"] == 14.0
+
+
+def test_simulate_rr_threshold_is_configurable_and_reports_1000_inr_notional():
+    candles = [
+        bar(0, 100, 101, 99, 100),
+        bar(1, 100, 101, 99.5, 100.5),
+        bar(2, 100.5, 102, 100, 101),
+    ]
+    signals = [{
+        "signal_index": 0, "side": "LONG", "stop": 99, "target": 102.4,
+        "setup": "RR_TEST", "poi_module": "TEST_POI",
+        "liquidity_source": "PDL", "bias": "BULLISH",
+    }]
+    assert _simulate(candles, signals, max_hold=2, min_rr=2.5) == []
+    trades = _simulate(candles, signals, max_hold=2, min_rr=2.0)
+    assert len(trades) == 1
+    assert trades[0]["fixed_1000_inr"]["position_notional_inr"] == 1000.0
+    assert trades[0]["fixed_1000_inr"]["fees_slippage_inr"] == 1.4
 
 
 def test_monthly_weekly_path_theory_ohlc_and_olhc():

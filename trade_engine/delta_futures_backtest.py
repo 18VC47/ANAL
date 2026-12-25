@@ -209,12 +209,15 @@ def signal_at(i, m5, m15, h1, h4, d1):
     return side, x, y, z, w
 
 def simulate_trades(m5,m15,h1,h4,d1,mark,funding):
-    trades=[]; i=WARMUP; last_exit=-1
+    trades=[]; last_exit=-1
     mark_by_t={x["t"]:x for x in mark}
+    diagnostics={"signal_candidates":0,"simulated_trades":0,"risk_too_wide":0,
+                 "invalid_stops":0,"mark_missing_trade_bars":0}
     for i in range(max(WARMUP,1),len(m5)-MAX_HOLD-2):
         if i<=last_exit: continue
         sig=signal_at(i,m5,m15,h1,h4,d1)
         if not sig: continue
+        diagnostics["signal_candidates"] += 1
         side,x,_,_,_=sig
         entry_i=i+1; entry=m5[entry_i]["o"]; entry_t=m5[entry_i]["t"]
         completed_m15 = latest(m15, m5[i]["t"] + 300, 900)
@@ -222,41 +225,50 @@ def simulate_trades(m5,m15,h1,h4,d1,mark,funding):
         if not sw: continue
         stop=(min(q["l"] for q in sw)-0.10*x["atr"]) if side=="LONG" else (max(q["h"] for q in sw)+0.10*x["atr"])
         risk=entry-stop if side=="LONG" else stop-entry
-        if risk<=0 or risk/entry>0.012: continue
+        if risk <= 0:
+            diagnostics["invalid_stops"] += 1
+            continue
+        if risk / entry > 0.012:
+            diagnostics["risk_too_wide"] += 1
+            continue
         target=entry+(RR*risk if side=="LONG" else -RR*risk)
-        exit_i=min(entry_i+MAX_HOLD,len(m5)-1); exit_px=m5[exit_i]["c"]; reason="TIME_EXIT"; liq=False
+        exit_i=min(entry_i+MAX_HOLD,len(m5)-1); exit_px=m5[exit_i]["c"]; reason="TIME_EXIT"
         for j in range(entry_i,exit_i+1):
             bar=m5[j]
             sl=bar["l"]<=stop if side=="LONG" else bar["h"]>=stop
             tp=bar["h"]>=target if side=="LONG" else bar["l"]<=target
-            # Mark-price liquidation is approximated using mark OHLC; if absent, never claim precise liquidation.
-            mt=latest(mark,m5[j]["t"]+300) if mark else -1
-            ml=mark[mt] if mt>=0 else None
-            mm_hit=False
-            if ml:
-                # Approximate isolated liquidation threshold: equity per notional falls to maintenance margin.
-                liq_move=max(0.0, 1.0/5.0-MAINT_MARGIN)  # overwritten per leverage in portfolio simulation
             if sl:
                 reason="STOP"; exit_px=stop; exit_i=j; break
             if tp:
                 reason="TARGET"; exit_px=target; exit_i=j; break
+        mark_slice=[mark_by_t.get(m5[j]["t"]) for j in range(entry_i,exit_i+1)]
+        mark_slice=[x for x in mark_slice if x is not None]
+        mark_low=min((x["l"] for x in mark_slice),default=None)
+        mark_high=max((x["h"] for x in mark_slice),default=None)
+        if not mark_slice:
+            diagnostics["mark_missing_trade_bars"] += 1
         gross=(exit_px-entry)/entry*(1 if side=="LONG" else -1)
         fee_rate=TAKER_FEE*(1+GST_ON_FEE)
         fees=2*fee_rate + 2*SLIPPAGE_BPS/10000
         trades.append({"side":side,"entry_time":entry_t,"exit_time":m5[exit_i]["t"],
                        "entry":entry,"stop":stop,"target":target,"exit":exit_px,"reason":reason,
                        "gross_return":gross,"risk_pct":risk/entry,"fees_slippage_return":fees,
+                       "mark_low":mark_low,"mark_high":mark_high,"mark_bars":len(mark_slice),
                        "funding_count":0,"funding_rate_cost_usd_per_usd":0.0})
+        diagnostics["simulated_trades"] += 1
         last_exit=exit_i
     # Attach actual historical funding rates to each trade.
     for tr in trades:
         cost,count=funding_cost(funding,tr["entry_time"],tr["exit_time"],tr["side"],1.0)
         tr["funding_count"]=count
         tr["funding_rate_cost_usd_per_usd"]=cost
-    return trades
+    return trades, diagnostics
 
 def run_portfolio(trades, capital, leverage, mark, fx):
     equity=capital; peak=capital; maxdd=0; rows=[]; liquidations=0
+    sizing={"candidate_trades":len(trades),"below_minimum_lot":0,
+            "margin_exceeds_equity":0,"executed_trades":0,
+            "mark_covered_trades":0,"uncovered_mark_trades":0}
     for tr in trades:
         # Risk sizing; leverage only caps buying power, never increases planned stop risk.
         stop_fraction=tr["risk_pct"]

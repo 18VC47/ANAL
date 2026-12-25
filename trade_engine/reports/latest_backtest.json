@@ -6,25 +6,25 @@
   "candles": 28799,
   "h1_candles": 7199,
   "h4_candles": 1799,
-  "data_start_utc": "2026-02-28T13:15:00+00:00",
-  "data_end_utc": "2026-12-25T12:59:59.999000+00:00",
-  "warmup_end_utc": "2026-04-02T23:45:00+00:00",
-  "training_end_utc": "2026-09-11T13:00:00+00:00",
-  "validation_end_utc": "2026-11-03T01:00:00+00:00",
+  "data_start_utc": "2026-02-28T21:00:00+00:00",
+  "data_end_utc": "2026-12-25T20:44:59.999000+00:00",
+  "warmup_end_utc": "2026-04-03T07:45:00+00:00",
+  "training_end_utc": "2026-09-11T20:45:00+00:00",
+  "validation_end_utc": "2026-11-03T08:45:00+00:00",
   "segments": {
     "training": {
-      "start_utc": "2026-04-02T23:45:00+00:00",
-      "end_utc": "2026-09-11T12:59:59.999000+00:00",
-      "candles": 15509
+      "start_utc": "2026-04-03T07:45:00+00:00",
+      "end_utc": "2026-09-11T20:44:59.999000+00:00",
+      "candles": 15508
     },
     "validation": {
-      "start_utc": "2026-09-11T13:00:00+00:00",
-      "end_utc": "2026-11-03T00:59:59.999000+00:00",
+      "start_utc": "2026-09-11T20:45:00+00:00",
+      "end_utc": "2026-11-03T08:44:59.999000+00:00",
       "candles": 5040
     },
     "test": {
-      "start_utc": "2026-11-03T01:00:00+00:00",
-      "end_utc": "2026-12-25T12:59:59.999000+00:00",
+      "start_utc": "2026-11-03T08:45:00+00:00",
+      "end_utc": "2026-12-25T20:44:59.999000+00:00",
       "candles": 5040
     }
   },
@@ -778,14 +778,14 @@
     "breakout_retest": {
       "metrics": {
         "trades": 3,
-        "wins": 1,
-        "losses": 2,
-        "win_rate_pct": 33.33,
-        "profit_factor": 0.998,
-        "expectancy_r": -0.0014,
-        "total_net_r": -0.004,
-        "net_return_pct": 0.5,
-        "max_drawdown_pct": 1.04,
+        "wins": 2,
+        "losses": 1,
+        "win_rate_pct": 66.67,
+        "profit_factor": 2.039,
+        "expectancy_r": 0.4322,
+        "total_net_r": 1.296,
+        "net_return_pct": 1.26,
+        "max_drawdown_pct": 0.7,
         "fees_bps_per_side": 5.0,
         "slippage_bps_per_side": 2.0,
         "by_side": {
@@ -800,12 +800,12 @@
           },
           "SHORT": {
             "trades": 2,
-            "wins": 0,
-            "losses": 2,
-            "win_rate_pct": 0.0,
-            "profit_factor": 0.0,
-            "expectancy_r": -0.9199,
-            "total_net_r": -1.84
+            "wins": 1,
+            "losses": 1,
+            "win_rate_pct": 50.0,
+            "profit_factor": 0.568,
+            "expectancy_r": -0.2696,
+            "total_net_r": -0.539
           }
         }
       },
@@ -846,17 +846,17 @@
           "strategy": "breakout_retest",
           "side": "SHORT",
           "entry_time": 1793644200000,
-          "exit_time": 1793666700000,
+          "exit_time": 1793694600000,
           "entry": 76972.74,
           "stop": 77417.13,
           "target": 76084.0,
-          "exit": 77128.01,
+          "exit": 76550.02,
           "outcome": "time_exit",
-          "gross_r": -0.3494,
-          "net_r": -0.5919,
+          "gross_r": 0.9512,
+          "net_r": 0.7087,
           "entry_rr": 1.9999,
           "cost_r": 0.2425,
-          "net_return_pct": -0.34172
+          "net_return_pct": 0.40918
         }
       ]
     }

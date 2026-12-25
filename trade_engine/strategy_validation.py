@@ -62,12 +62,13 @@ def select_training_threshold(threshold_stats):
     return 1.5, "NO_TRAIN_EDGE_OR_INSUFFICIENT_SAMPLE_KEEP_1_5R_BASELINE"
 
 
-def trade_row(module, segment, variant, trade, fx_rate):
+def trade_row(module, segment, variant, trade, fx_rate, account_equity_before=1000.0):
     entry = float(trade["entry"])
     gross = float(trade["fixed_1000_inr"]["gross_pnl_inr"])
     costs = float(trade["fixed_1000_inr"]["fees_slippage_inr"])
     net = float(trade["fixed_1000_inr"]["net_pnl_inr"])
     risk_pct = abs(entry - float(trade["stop"])) / entry
+    account_net = account_equity_before * float(trade["net_return_pct"]) / 100.0
     return {
         "module": module,
         "segment": segment,
@@ -88,11 +89,19 @@ def trade_row(module, segment, variant, trade, fx_rate):
         "stop_risk_pct_of_notional": round(risk_pct * 100, 5),
         "risk_inr_on_1000_notional": round(1000 * risk_pct, 4),
         "position_notional_inr": 1000.0,
-        "estimated_quantity_btc": round(1000 / (entry * fx_rate), 10),
+        "estimated_quantity_btc_fixed_1000_notional": round(1000 / (entry * fx_rate), 10),
         "gross_pnl_inr": gross,
         "fees_slippage_inr": costs,
         "net_pnl_inr": net,
         "position_notional_10000_net_pnl_inr": trade["fixed_10000_inr"]["net_pnl_inr"],
+        "starting_account_equity_inr": 1000.0,
+        "account_equity_before_inr": round(account_equity_before, 2),
+        "full_account_position_notional_inr": round(account_equity_before, 2),
+        "full_account_estimated_quantity_btc": round(account_equity_before / (entry * fx_rate), 10),
+        "full_account_gross_pnl_inr": round(account_equity_before * gross / 1000.0, 2),
+        "full_account_fees_slippage_inr": round(account_equity_before * costs / 1000.0, 2),
+        "full_account_net_pnl_inr": round(account_net, 2),
+        "account_equity_after_inr": round(max(0.0, account_equity_before + account_net), 2),
         "bias": trade.get("bias"),
         "liquidity_source": trade.get("liquidity_source"),
         "block_type": trade.get("block_type"),
@@ -100,9 +109,29 @@ def trade_row(module, segment, variant, trade, fx_rate):
     }
 
 
+def compounded_account_metrics(trades, starting_equity=1000.0):
+    """Full-account, unlevered spot illustration; one position at a time."""
+    equity = float(starting_equity)
+    peak = equity
+    max_drawdown = 0.0
+    for trade in trades:
+        equity *= max(0.0, 1.0 + float(trade["net_return_pct"]) / 100.0)
+        peak = max(peak, equity)
+        if peak > 0:
+            max_drawdown = max(max_drawdown, (peak - equity) / peak)
+    return {
+        "starting_equity_inr": round(starting_equity, 2),
+        "ending_equity_inr": round(equity, 2),
+        "net_pnl_inr": round(equity - starting_equity, 2),
+        "return_pct": round((equity / starting_equity - 1) * 100, 2),
+        "max_drawdown_pct": round(max_drawdown * 100, 2),
+        "position_sizing": "Deploy current account equity per trade, spot/no leverage, one position at a time; equity is reset at each reported segment.",
+    }
+
+
 def summarise_segment(trades):
     stats = _metrics(trades)
-    return {
+    result = {
         key: stats[key]
         for key in (
             "trades", "wins", "losses", "win_rate_pct", "profit_factor",
@@ -111,6 +140,8 @@ def summarise_segment(trades):
             "fixed_10000_inr_net_pnl", "max_drawdown_pct", "return_method",
         )
     }
+    result["compounded_account_1000_inr"] = compounded_account_metrics(trades)
+    return result
 
 
 def main():
@@ -272,9 +303,17 @@ def main():
                     args.fee_bps, args.slippage_bps, max_hold,
                 )
                 variant_out[segment] = summarise_segment(trades)
+                account_equity = 1000.0
                 for trade in trades:
                     all_trade_rows.append(
-                        trade_row(module, segment, variant, trade, args.fx_inr_per_usdt)
+                        trade_row(
+                            module, segment, variant, trade, args.fx_inr_per_usdt,
+                            account_equity_before=account_equity,
+                        )
+                    )
+                    account_equity = max(
+                        0.0,
+                        account_equity * (1.0 + float(trade["net_return_pct"]) / 100.0),
                     )
             module_out[
                 "frozen_strategy" if variant == "frozen_train_selected"

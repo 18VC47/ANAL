@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
-    _price_path_direction, _simulate, aggregate_periods, build_bias_context,
+    _price_path_direction, _simulate, aggregate_periods, audit_signal_fills, build_bias_context,
     confirmed_swings, detect_fvgs, detect_liquidity_sweeps,
     intermediate_swings, map_structure, run_backtest, validate_candles,
 )
@@ -177,3 +177,22 @@ def test_smc_backtest_returns_chronological_research_segments():
     assert set(report["segments"]) == {"research", "validation", "test"}
     for name in ("research", "validation", "test"):
         assert report["segments"][name]["trades"] == len(report["trades"][name])
+
+
+def test_fill_audit_explains_next_open_rr_and_cost_rejections():
+    candles = [
+        bar(0, 100, 101, 99, 100),
+        bar(1, 100.5, 102, 100, 101),
+        bar(2, 101, 102, 100, 101),
+    ]
+    signals = [
+        {"signal_index": 0, "side": "LONG", "stop": 99, "target": 101,
+         "planned_rr": 2.0, "poi_module": "POI3"},
+        {"signal_index": 1, "side": "LONG", "stop": 100.3, "target": 103,
+         "planned_rr": 2.0, "poi_module": "POI3"},
+    ]
+    audit = audit_signal_fills(candles, signals, fee_bps=5, slippage_bps=2)
+    assert audit["candidate_signals"] == 2
+    assert audit["eligible_next_open_fills"] == 0
+    assert audit["rejected_by_reason"]["next_open_rr_below_1_5"] == 1
+    assert audit["rejected_by_reason"]["round_trip_costs_above_0_25R"] == 1

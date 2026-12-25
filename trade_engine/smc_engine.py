@@ -694,9 +694,53 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
     return trades
 
 
+def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
+    """Explain why candidate signals are or are not executable at the next open."""
+    cost_rate = 2 * (fee_bps + slippage_bps) / 10000
+    counts = defaultdict(int)
+    rows = []
+    for s in signals:
+        i = int(s["signal_index"])
+        if i + 1 >= len(candles):
+            reason = "no_next_bar"
+            entry = risk = reward = actual_rr = cost_r = None
+        else:
+            entry = _v(candles[i + 1], "o")
+            stop, target, side = float(s["stop"]), float(s["target"]), s["side"]
+            risk = entry - stop if side == "LONG" else stop - entry
+            reward = target - entry if side == "LONG" else entry - target
+            if risk <= 0 or reward <= 0:
+                reason, actual_rr, cost_r = "gap_invalidated_setup", None, None
+            else:
+                actual_rr = reward / risk
+                cost_r = cost_rate * entry / risk
+                if actual_rr < 1.5:
+                    reason = "next_open_rr_below_1_5"
+                elif cost_r > 0.25:
+                    reason = "round_trip_costs_above_0_25R"
+                else:
+                    reason = "eligible"
+        counts[reason] += 1
+        rows.append({
+            "signal_index": i, "side": s["side"], "poi_module": s["poi_module"],
+            "planned_rr_at_signal_close": s["planned_rr"],
+            "next_open": round(entry, 2) if entry is not None else None,
+            "actual_rr_at_next_open": round(actual_rr, 3) if actual_rr is not None else None,
+            "estimated_cost_R": round(cost_r, 3) if cost_r is not None else None,
+            "decision": reason,
+        })
+    return {
+        "candidate_signals": len(signals),
+        "eligible_next_open_fills": counts.get("eligible", 0),
+        "rejected_by_reason": dict(counts),
+        "details": rows,
+    }
+
+
 def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     validate_candles(candles)
     signals = find_smc_signals(candles)
+    fill_audit = audit_signal_fills(candles, signals, fee_bps, slippage_bps)
     n = len(candles)
     train_end, val_end = int(n * 0.60), int(n * 0.80)
     segments = {"research": (0, train_end), "validation": (train_end, val_end), "test": (val_end, n)}
@@ -708,6 +752,7 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     return {
         "engine": "guardeer_smc_v1_research", "symbol": "BTCUSDT", "timeframe": "15m",
         "candles": n, "signals": len(signals),
+        "fill_audit": fill_audit,
         "data_start_utc": datetime.fromtimestamp(int(candles[0]["t"]) / 1000, timezone.utc).isoformat(),
         "data_end_utc": datetime.fromtimestamp(int(candles[-1]["close_t"]) / 1000, timezone.utc).isoformat(),
         "fee_bps_per_side": fee_bps, "slippage_bps_per_side": slippage_bps,

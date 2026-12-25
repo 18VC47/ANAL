@@ -49,6 +49,11 @@ def main():
         "engine": report["engine"],
         "candles": report["candles"],
         "signals": report["signals"],
+        "fill_audit": {
+            "candidate_signals": report["fill_audit"]["candidate_signals"],
+            "eligible_next_open_fills": report["fill_audit"]["eligible_next_open_fills"],
+            "rejected_by_reason": report["fill_audit"]["rejected_by_reason"],
+        },
         "segments": report["segments"],
         "report": str(report_path),
         "trades_csv": str(csv_path),

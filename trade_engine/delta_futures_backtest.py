@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 BASE = "https://api.india.delta.exchange"
 SYMBOL = os.getenv("DELTA_SYMBOL", "BTCUSD")
-DAYS = int(os.getenv("BACKTEST_DAYS", "180"))
+DAYS = int(os.getenv("BACKTEST_DAYS") or "180")
 CAPITALS = [1000.0, 2500.0, 5000.0, 10000.0]
 LEVERAGES = [1, 2, 3, 5]
 RISK_PCT = float(os.getenv("RISK_PER_TRADE_PCT", "1.0")) / 100
@@ -17,7 +17,7 @@ TAKER_FEE = float(os.getenv("TAKER_FEE_PCT", "0.05")) / 100
 GST_ON_FEE = 0.18
 SLIPPAGE_BPS = float(os.getenv("SLIPPAGE_BPS_PER_SIDE", "2.0"))
 MAINT_MARGIN = float(os.getenv("MAINT_MARGIN_PCT", "0.25")) / 100
-USD_INR = float(os.getenv("USD_INR_ASSUMPTION", "86.0"))
+USD_INR = float(os.getenv("USD_INR_ASSUMPTION") or "86.0")
 LOT_BTC = float(os.getenv("LOT_BTC", "0.001"))
 RR = float(os.getenv("RISK_REWARD", "2.0"))
 MAX_HOLD = 48

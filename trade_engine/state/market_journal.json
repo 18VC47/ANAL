@@ -19,7 +19,7 @@
       }
     ]
   },
-  "last_scan": "2026-12-25T13:36:31.447028+05:30",
+  "last_scan": "2026-12-25T14:48:56.362424+05:30",
   "snapshots": [
     {
       "time": "2026-12-25T03:07:53.571133+05:30",
@@ -283,6 +283,59 @@
           "trend": "Bullish",
           "bias": "Neutral",
           "event": "No confirmed swing break"
+        }
+      }
+    },
+    {
+      "time": "2026-12-25T14:48:56.362416+05:30",
+      "timeframes": {
+        "5m": {
+          "price": 49993.79,
+          "trend": "Bullish",
+          "bias": "Neutral",
+          "event": "No confirmed swing break"
+        },
+        "15m": {
+          "price": 49993.79,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "30m": {
+          "price": 50065.81,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "Bullish BOS candidate"
+        },
+        "1h": {
+          "price": 50065.81,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "Bullish BOS candidate"
+        },
+        "2h": {
+          "price": 49836.98,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "4h": {
+          "price": 49836.98,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "Bullish BOS candidate"
+        },
+        "1d": {
+          "price": 49212.94,
+          "trend": "Neutral",
+          "bias": "Neutral",
+          "event": "No confirmed swing break"
+        },
+        "45m": {
+          "price": 50065.81,
+          "trend": "Bullish",
+          "bias": "Neutral",
+          "event": "Bullish BOS candidate"
         }
       }
     }

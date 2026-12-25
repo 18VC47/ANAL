@@ -502,6 +502,56 @@ def aggregate_periods(candles, timeframe, base_minutes=15):
     return out
 
 
+def aggregate_intraday(candles, target_minutes, base_minutes=None):
+    """Aggregate contiguous UTC-aligned intraday bars (for 15m POIs from 5m data)."""
+    if base_minutes is None:
+        if len(candles) < 2:
+            raise ValueError("At least two candles are required to infer timeframe")
+        base_minutes = int(round((int(candles[1]["t"]) - int(candles[0]["t"])) / 60000))
+    target_minutes, base_minutes = int(target_minutes), int(base_minutes)
+    if base_minutes <= 0 or target_minutes < base_minutes or target_minutes % base_minutes:
+        raise ValueError("target_minutes must be an integer multiple of base_minutes")
+    ratio = target_minutes // base_minutes
+    source_width = base_minutes * 60 * 1000
+    target_width = target_minutes * 60 * 1000
+    buckets = {}
+    for candle in candles:
+        key = (int(candle["t"]) // target_width) * target_width
+        bucket = buckets.get(key)
+        if bucket is None:
+            bucket = {
+                "t": key, "o": _v(candle, "o"), "h": _v(candle, "h"),
+                "l": _v(candle, "l"), "c": _v(candle, "c"),
+                "v": float(candle.get("v") or 0), "close_t": int(candle["close_t"]),
+                "_count": 1, "_last_t": int(candle["t"]),
+            }
+            buckets[key] = bucket
+        else:
+            if int(candle["t"]) != bucket["_last_t"] + source_width:
+                bucket["_contiguous"] = False
+            bucket["h"] = max(bucket["h"], _v(candle, "h"))
+            bucket["l"] = min(bucket["l"], _v(candle, "l"))
+            bucket["c"] = _v(candle, "c")
+            bucket["v"] += float(candle.get("v") or 0)
+            bucket["close_t"] = int(candle["close_t"])
+            bucket["_count"] += 1
+            bucket["_last_t"] = int(candle["t"])
+
+    result = []
+    for key, bucket in sorted(buckets.items()):
+        complete = (
+            bucket["_count"] == ratio
+            and bucket.get("_contiguous", True)
+            and int(bucket["t"]) == key
+            and int(bucket["close_t"]) == key + target_width - 1
+        )
+        for field in ("_count", "_last_t", "_contiguous"):
+            bucket.pop(field, None)
+        if complete:
+            result.append(bucket)
+    return result
+
+
 def _mapped(source, target):
     times = [int(c["close_t"]) for c in source]
     return [bisect_right(times, int(c["close_t"])) - 1 for c in target]
@@ -885,6 +935,163 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
             "zone_source_index": zone.get("source_index"),
         }
     return None
+
+
+def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
+                                      min_rr=1.5, sweep_wait=72,
+                                      retest_wait=96, poi_wait=288):
+    """15m POI tap -> first 5m swing break -> 5m FVG retest entry."""
+    if len(candles) < 2:
+        return [], {"htf_ltf_status": "INSUFFICIENT_DATA"}
+    base_minutes = int(round((int(candles[1]["t"]) - int(candles[0]["t"])) / 60000))
+    if base_minutes >= 15 or 15 % base_minutes:
+        return [], {
+            "htf_ltf_status": "REQUIRES_5M_EXECUTION",
+            "htf_poi_zones": 0, "htf_poi_touches": 0,
+            "htf_ltf_mss": 0, "htf_fvg_candidates": 0,
+            "htf_ltf_signals": 0,
+        }
+
+    htf = aggregate_intraday(candles, 15, base_minutes=base_minutes)
+    if len(htf) < 20:
+        return [], {"htf_ltf_status": "INSUFFICIENT_15M_HISTORY"}
+    htf_structure = map_structure(htf)
+    htf_fvgs = detect_fvgs(htf)
+    htf_obs = detect_order_blocks(htf, htf_structure, htf_fvgs)
+
+    zones = []
+    for block in htf_obs:
+        zones.append({
+            "kind": "HTF_" + str(block["kind"]),
+            "side": block["side"], "low": float(block["low"]),
+            "high": float(block["high"]), "mid": float(block["mid"]),
+            "created_index": int(block["created_index"]),
+            "source_index": int(block.get("source_index", block["created_index"])),
+        })
+    for fvg in htf_fvgs:
+        zones.append({
+            "kind": "HTF_FVG",
+            "side": fvg["side"], "low": float(fvg["low"]),
+            "high": float(fvg["high"]), "mid": float(fvg["mid"]),
+            "created_index": int(fvg["created_index"]),
+            "source_index": int(fvg["created_index"]),
+        })
+    zones.sort(key=lambda z: (z["created_index"], z["kind"], z["low"]))
+
+    base_close_times = [int(c["close_t"]) for c in candles]
+    short_highs = structure["short_highs"]
+    short_lows = structure["short_lows"]
+    high_pos = [int(p["index"]) for p in short_highs]
+    low_pos = [int(p["index"]) for p in short_lows]
+    signals = []
+    touched_count = mss_count = fvg_count = 0
+
+    for zone in zones:
+        created = int(zone["created_index"])
+        if created < 0 or created >= len(htf):
+            continue
+        # A 15m POI is actionable only after its creation candle has closed.
+        first_ltf = bisect_right(base_close_times, int(htf[created]["close_t"]))
+        if first_ltf >= len(candles):
+            continue
+        side = zone["side"]
+        expected_bias = "BULLISH" if side == "LONG" else "BEARISH"
+        touch_index = None
+        search_end = min(len(candles) - 1, first_ltf + poi_wait)
+        for i in range(first_ltf, search_end + 1):
+            bar = candles[i]
+            close = _v(bar, "c")
+            invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
+            if invalid:
+                break
+            touched = _v(bar, "l") <= zone["high"] and _v(bar, "h") >= zone["low"]
+            if not touched:
+                continue
+            ctx = bias["contexts"][i]
+            if (ctx.get("bias") != expected_bias
+                    or ctx.get("h4_structure") not in ("NEUTRAL", expected_bias)):
+                break
+            touch_index = i
+            touched_count += 1
+            break
+        if touch_index is None:
+            continue
+
+        # Guardeer's LTF entry refinement: first post-touch swing, then its
+        # body-close break (MSS/CHoCH). Do not substitute an arbitrary later pivot.
+        pivots = short_highs if side == "LONG" else short_lows
+        pivot_indices = high_pos if side == "LONG" else low_pos
+        pivot_pos = bisect_right(pivot_indices, touch_index)
+        if pivot_pos >= len(pivots):
+            continue
+        pivot = pivots[pivot_pos]
+        if int(pivot["confirm_index"]) <= touch_index:
+            continue
+        if int(pivot["confirm_index"]) > touch_index + sweep_wait:
+            continue
+
+        mss_index = None
+        for i in range(int(pivot["confirm_index"]) + 1,
+                       min(len(candles), touch_index + sweep_wait + 1)):
+            bar = candles[i]
+            close = _v(bar, "c")
+            invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
+            if invalid:
+                break
+            broken = close > float(pivot["price"]) if side == "LONG" else close < float(pivot["price"])
+            if broken:
+                ctx = bias["contexts"][i]
+                if (ctx.get("bias") == expected_bias
+                        and ctx.get("h4_structure") in ("NEUTRAL", expected_bias)):
+                    mss_index = i
+                break
+        if mss_index is None:
+            continue
+        mss_count += 1
+
+        candidates = [
+            f for f in ltf_fvgs
+            if f["side"] == side and touch_index < int(f["created_index"]) <= mss_index
+        ]
+        if not candidates:
+            continue
+        # Select the latest causal FVG that formed during the displacement.
+        fvg = max(candidates, key=lambda x: int(x["created_index"]))
+        fvg_count += 1
+        fvg_zone = {
+            **fvg,
+            "liquidity_source": "HTF_POI_LTF_MSS",
+            "liquidity_level": zone["mid"],
+        }
+        signal = _first_limit_retest_signal(
+            candles, structure, bias, fvg_zone, side,
+            "POI_HTF_LTF_MSS_FVG",
+            "HTF_POI_TAP_FIRST_LTF_SWING_MSS_FVG_RETEST",
+            mss_index + 1, retest_wait,
+            stop_extreme=zone["low"] if side == "LONG" else zone["high"],
+            min_rr=min_rr,
+            confluences=["HTF_POI_" + zone["kind"], "LTF_MSS", "LTF_FVG"],
+        )
+        if signal:
+            signal.update({
+                "htf_poi_type": zone["kind"],
+                "htf_poi_created_index": created,
+                "htf_poi_source_index": zone["source_index"],
+                "htf_poi_touch_index": touch_index,
+                "ltf_mss_index": mss_index,
+                "ltf_mss_swing_index": int(pivot["index"]),
+                "ltf_fvg_created_index": int(fvg["created_index"]),
+            })
+            signals.append(signal)
+
+    return signals, {
+        "htf_ltf_status": "COMPLETED",
+        "htf_poi_zones": len(zones),
+        "htf_poi_touches": touched_count,
+        "htf_ltf_mss": mss_count,
+        "htf_fvg_candidates": fvg_count,
+        "htf_ltf_signals": len(signals),
+    }
 
 
 def detect_reclaim_candidates(candles, structure, order_blocks, bias_context,

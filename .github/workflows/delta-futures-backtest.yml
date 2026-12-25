@@ -1,5 +1,11 @@
 name: ChartLab Delta BTC Futures Backtest
 on:
+  push:
+    branches: [main, research/guardeer-lecture-rules]
+    paths:
+      - 'trade_engine/delta_futures_backtest.py'
+      - 'tests/test_delta_futures_backtest.py'
+      - '.github/workflows/delta-futures-backtest.yml'
   workflow_dispatch:
     inputs:
       days:
@@ -19,10 +25,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install test dependency
+        run: python -m pip install --upgrade pytest
+      - name: Run full test suite
+        run: python -m pytest -q
       - name: Run Delta BTCUSD perpetual research backtest
         env:
           BACKTEST_DAYS: ${{ inputs.days }}

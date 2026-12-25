@@ -1558,6 +1558,7 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
     by_index = {}
     for signal in sorted(signals, key=lambda x: -float(x.get("planned_rr", 0))):
         by_index.setdefault(signal["signal_index"], signal)
+    explicit_segment = end_index is not None
     end_index = min(len(candles), end_index if end_index is not None else len(candles))
     i = max(0, start_index)
     trades = []
@@ -1578,7 +1579,7 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
             entry = _v(candles[entry_i], "o")
         # Do not force-close a position early at a train/validation/test boundary.
         # Require the full holding horizon to fit inside the current segment.
-        if entry_i + max_hold >= end_index:
+        if explicit_segment and entry_i + max_hold >= end_index:
             i += 1
             continue
         stop, target, side = s["stop"], s["target"], s["side"]

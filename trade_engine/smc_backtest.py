@@ -47,6 +47,8 @@ def main():
     fields = [
         "side", "setup", "poi_module", "block_type", "confluences",
         "liquidity_source", "bias", "entry_mode", "entry_time", "exit_time",
+        "external_sweep_index", "external_pool", "external_pool_level",
+        "mss_index", "mss_swing_index", "block_source_start_index",
         "entry", "stop", "target", "exit", "outcome", "gross_r", "net_r",
         "entry_rr", "net_return_pct",
     ]

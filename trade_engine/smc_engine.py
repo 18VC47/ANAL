@@ -523,7 +523,8 @@ def aggregate_intraday(candles, target_minutes, base_minutes=None):
                 "t": key, "o": _v(candle, "o"), "h": _v(candle, "h"),
                 "l": _v(candle, "l"), "c": _v(candle, "c"),
                 "v": float(candle.get("v") or 0), "close_t": int(candle["close_t"]),
-                "_count": 1, "_last_t": int(candle["t"]),
+                "_count": 1, "_first_t": int(candle["t"]),
+                "_last_t": int(candle["t"]),
             }
             buckets[key] = bucket
         else:
@@ -542,10 +543,10 @@ def aggregate_intraday(candles, target_minutes, base_minutes=None):
         complete = (
             bucket["_count"] == ratio
             and bucket.get("_contiguous", True)
-            and int(bucket["t"]) == key
+            and int(bucket["_first_t"]) == key
             and int(bucket["close_t"]) == key + target_width - 1
         )
-        for field in ("_count", "_last_t", "_contiguous"):
+        for field in ("_count", "_first_t", "_last_t", "_contiguous"):
             bucket.pop(field, None)
         if complete:
             result.append(bucket)

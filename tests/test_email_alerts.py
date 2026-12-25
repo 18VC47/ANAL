@@ -14,7 +14,8 @@ def test_trade_email_has_complete_plan():
         "fib": {"location": "Discount"}, "candle_tags": ["Bullish engulfing"],
     }
     msg = email_alerts.build_trade_email(signal, {
-        "trades": 30, "win_rate_pct": 45, "net_profit_factor": 1.2, "net_return_pct": 4.5
+        "trades": 30, "win_rate_pct": 45, "net_profit_factor": 1.2, "net_return_pct": 4.5,
+        "sample": "Untouched final test: PF 1.2, expectancy 0.1R. Prior validation: PF 1.3."
     })
     body = msg.get_body(preferencelist=("plain",)).get_content()
     assert "BTCUSDT" in msg["Subject"]
@@ -23,6 +24,9 @@ def test_trade_email_has_complete_plan():
                    "A valid setup can still hit its stop"):
         assert phrase in body
     assert "$105.00" in body
+    assert "Untouched final test" in body
+    html_body = msg.get_body(subtype="html").get_content()
+    assert "Untouched final test" in html_body
 
 
 def test_watchlist_has_trigger_and_invalidation_but_no_fake_target():

@@ -14,30 +14,48 @@ from market_journal import Journal
 from email_alerts import send_signal, send_watchlist
 
 
-def _strategy_stats(backtest, strategy):
-    return (backtest.get("out_of_sample") or {}).get(strategy, {}).get("metrics") or {}
+def _strategy_stats(backtest, strategy, section):
+    return (backtest.get(section) or {}).get(strategy, {}).get("metrics") or {}
+
+
+def _segment_gate(stats):
+    drawdown = stats.get("max_drawdown_pct")
+    return (
+        int(stats.get("trades") or 0) >= 8
+        and float(stats.get("profit_factor") or 0) >= 1.05
+        and float(stats.get("expectancy_r") or 0) > 0
+        and drawdown is not None and float(drawdown) <= 20.0
+    )
 
 
 def _trade_gate(backtest, signal):
-    """Validate each live engine against its own chronological holdout results."""
-    stats = _strategy_stats(backtest, signal.get("strategy", ""))
-    trades = int(stats.get("trades") or 0)
-    pf = stats.get("profit_factor")
-    if trades < 10:
-        return False, f"only {trades} out-of-sample trades; need at least 10"
-    if pf is None or float(pf) < 1.0:
-        return False, f"out-of-sample profit factor is {pf}; require at least 1.0"
-    return True, "strategy-specific out-of-sample gate passed"
+    """Require selected training params plus separate validation and untouched-test edge."""
+    strategy = signal.get("strategy", "")
+    if not backtest.get("selected_params", {}).get(strategy):
+        return False, "no training candidate passed the positive expectancy / PF selection filter"
+    validation = _strategy_stats(backtest, strategy, "validation")
+    test = _strategy_stats(backtest, strategy, "test")
+    if not _segment_gate(validation):
+        return False, f"validation gate failed: trades={validation.get('trades')}, PF={validation.get('profit_factor')}, expectancy={validation.get('expectancy_r')}R"
+    if not _segment_gate(test):
+        return False, f"untouched test gate failed: trades={test.get('trades')}, PF={test.get('profit_factor')}, expectancy={test.get('expectancy_r')}R"
+    return True, "training, validation and untouched-test gates passed"
 
 
 def _email_stats(backtest, strategy):
-    stats = _strategy_stats(backtest, strategy)
+    stats = _strategy_stats(backtest, strategy, "test")
+    validation = _strategy_stats(backtest, strategy, "validation")
     return {
         "trades": stats.get("trades", 0),
         "win_rate_pct": stats.get("win_rate_pct", 0),
         "net_profit_factor": stats.get("profit_factor"),
         "net_return_pct": stats.get("net_return_pct", 0),
-        "sample": "Chronological out-of-sample holdout",
+        "sample": (
+            f"Untouched final test: PF {stats.get('profit_factor')}, "
+            f"expectancy {stats.get('expectancy_r')}R, {stats.get('trades')} trades. "
+            f"Prior validation: PF {validation.get('profit_factor')}, "
+            f"expectancy {validation.get('expectancy_r')}R, {validation.get('trades')} trades."
+        ),
     }
 
 
@@ -52,12 +70,12 @@ def run_once(journal):
     data = load_live_timeframes()
     today = datetime.now(IST).date().isoformat()
     if (journal.data.get("backtest_date") != today
-            or journal.data.get("backtest_engine") != "dual_regime_v1"):
+            or journal.data.get("backtest_engine") != "dual_regime_v3_train_validate_test"):
         history = fetch_history("15m", HISTORY_DAYS, max_candles=30000)
         backtest = run_regime_backtest(history)
         journal.data["backtest"] = backtest
         journal.data["backtest_date"] = today
-        journal.data["backtest_engine"] = "dual_regime_v1"
+        journal.data["backtest_engine"] = "dual_regime_v3_train_validate_test"
         journal.save()
         _write_backtest(backtest)
     else:
@@ -65,7 +83,7 @@ def run_once(journal):
 
     journal.record_snapshot({
         "time": datetime.now(IST).isoformat(),
-        "engine": "dual_regime_v1",
+        "engine": "dual_regime_v3_train_validate_test",
         "backtest_status": backtest.get("status"),
         "timeframes": {
             tf: {
@@ -76,11 +94,22 @@ def run_once(journal):
         },
     })
 
+    for strategy, research in (backtest.get("optimisation") or {}).items():
+        training = research.get("training_metrics") or {}
+        print(
+            "Strategy research:", strategy,
+            "status=", research.get("status"),
+            "train_trades=", training.get("trades"),
+            "validation_pass=", research.get("validation_pass"),
+            "test_pass=", research.get("test_pass"),
+        )
+
     sent_this_scan = False
     if backtest.get("status") != "complete":
         print("Trade alerts paused: dual-regime backtest unavailable:", backtest.get("reason"))
     else:
-        for signal in find_regime_setups(data):
+        selected_params = backtest.get("selected_params") or {}
+        for signal in find_regime_setups(data, selected_params):
             allowed, reason = _trade_gate(backtest, signal)
             if not allowed:
                 print("Confirmed trade filtered:", signal.get("strategy"), reason)
@@ -97,7 +126,13 @@ def run_once(journal):
     # Conditional breakout watchlist is allowed even while an engine lacks
     # enough holdout observations; it is explicitly not an entry signal.
     if not sent_this_scan:
-        for idea in find_regime_watchlist(data):
+        selected = backtest.get("selected_params") or {}
+        optimisation = backtest.get("optimisation") or {}
+        validated_params = {
+            strategy: params for strategy, params in selected.items()
+            if (optimisation.get(strategy) or {}).get("live_gate_pass")
+        }
+        for idea in find_regime_watchlist(data, validated_params):
             if not journal.can_send(idea["signal_key"]):
                 continue
             send_watchlist(idea)

@@ -93,7 +93,7 @@ def build_trade_email(signal, backtest):
 <tr><td>Planned R:R</td><td align="right"><b>1:{rr:.2f}</b></td></tr></table>
 <h2>Why this setup</h2><ul style="line-height:1.65">{reason_html}</ul><h2>Execution plan</h2><ol style="line-height:1.65">{plan_html}</ol>
 <p style="padding:14px;background:#f5f7fa;border-radius:9px;font-size:13px;line-height:1.6"><b>Risk management:</b> A valid setup can still hit its stop. Keep size within predefined account risk; slippage can change realised exits. Analysis only — no order is placed.</p>
-<small style="color:#64748b">Matching strategy OOS validation: {esc(baseline)}. Historical stats are context, not a prediction.</small></main></div></body></html>"""
+<small style="color:#64748b">Matching strategy holdout: {esc(baseline)}. {esc(backtest.get('sample', 'Historical stats are context, not a prediction.'))}</small></main></div></body></html>"""
     msg = EmailMessage()
     msg["Subject"] = f"ChartLab | BTCUSDT {side} plan | {signal.get('timeframe','N/A')} | R:R 1:{rr:.2f}"
     msg.set_content(text)

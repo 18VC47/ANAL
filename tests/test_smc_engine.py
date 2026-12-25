@@ -179,7 +179,7 @@ def test_smc_backtest_returns_chronological_research_segments():
         assert report["segments"][name]["trades"] == len(report["trades"][name])
 
 
-def test_fill_audit_explains_next_open_rr_and_cost_rejections():
+def test_fill_audit_explains_rr_and_cost_rejections():
     candles = [
         bar(0, 100, 101, 99, 100),
         bar(1, 100.5, 102, 100, 101),
@@ -194,7 +194,7 @@ def test_fill_audit_explains_next_open_rr_and_cost_rejections():
     audit = audit_signal_fills(candles, signals, fee_bps=5, slippage_bps=2)
     assert audit["candidate_signals"] == 2
     assert audit["eligible_next_open_fills"] == 0
-    assert audit["rejected_by_reason"]["next_open_rr_below_1_5"] == 1
+    assert audit["rejected_by_reason"]["actual_entry_rr_below_1_5"] == 1
     assert audit["rejected_by_reason"]["round_trip_costs_above_0_25R"] == 1
 
 

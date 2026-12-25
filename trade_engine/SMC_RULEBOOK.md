@@ -1,7 +1,7 @@
 # ChartLab SMC Research Rulebook — Guardeer Lectures 1–9
 
 Status: v2.1 research specification for `guardeer_smc_v2_1_pd_ablation`.
-Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mechanical approximation of the supplied lecture transcripts, not a reproduction of every discretionary chart decision or a claim of profitability.
+Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute execution; the Strategy Validation Engine now supports 5-minute execution for LTF POI refinement. This is an explicit mechanical approximation of the supplied lecture transcripts, not a reproduction of every discretionary chart decision or a claim of profitability.
 
 ## Lecture-to-rule mapping
 
@@ -43,7 +43,7 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 
 ### Lecture 6 — Four POI modules
 - POI 1 — IDM Sweep: confirmed IDM swing is wicked through and candle body closes back across it (IFSC-style reclaim); execution is next 15M open.
-- POI 2 — First OB beyond IDM: IDM is invalidated by body close; identify the first subsequent OB/AOB beyond that level and wait for its retest.
+- POI 2 — First fresh OB beyond IDM: IDM is invalidated by body close; identify the first OB/AOB beyond that level that is known by the invalidation close (or the first later-created block if none exists), provided it has not already been touched/invalidated; wait for its first post-invalidation retest.
 - POI 3 — Last OB before CHoCH: use the last relevant opposing-candle OB/AOB associated with the structure-changing CHoCH; wait for its retest.
 - POI 4 — BOS/CHoCH Sweep: wick sweep and reclaim of a swing level previously used by a BOS/CHoCH event.
 - POI 5 — External Sweep MSS: after PDH/PDL/EQH/EQL liquidity is swept in the HTF bias direction, break the first confirmed post-sweep LTF swing, then wait for a causal OB/AOB or OB/FVG POI retest.
@@ -79,7 +79,7 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 1. Base data is Binance BTCUSDT 15M spot OHLCV. UTC boundaries are used: 4H, Daily, Monday-start Weekly and calendar Monthly. Only completed HTF bars are exposed to the execution context.
 2. Bias score is 2×Monthly direction + 2×Weekly direction + Daily direction. Score >=2 is bullish, <=-2 bearish, otherwise neutral. This weighting is an engineering proxy, not a formula explicitly supplied by Guardeer.
 3. Daily dealing range is the high/low of the latest 20 completed Daily candles. This is a transparent rolling proxy, not a claim to reproduce every liquidity-anchored dealing range example.
-4. POI retest is first confirmed by a later execution candle touching the midpoint and closing directionally beyond it. Because that rejection is only known at candle close, the mechanical strategy enters at the next 15M open; it does not credit a retrospective midpoint fill on the confirmation candle. IDM and BOS/CHoCH sweep entries also execute at the next 15M open.
+4. POI retest uses the first fresh touch of the block range followed by a directional close beyond its midpoint. A prior touch or close through the far edge consumes/invalidates the block; a later revisit is not treated as a fresh retest. Because rejection is only known at candle close, entry is at the next execution-bar open; no retrospective midpoint fill is credited. IDM and BOS/CHoCH sweep entries also execute at the next execution-bar open. The 5M validation runner scales time windows in hours rather than reusing 15M candle counts.
 5. Stops are beyond the full block or sweep extreme plus 0.10×ATR(14). Targets use the nearest known forward liquidity/range boundary. Minimum planned R:R is 1.5, and actual R:R is rechecked using the next-bar open; gaps that destroy the required R:R are rejected.
 6. Same-candle stop/target ambiguity resolves stop-first. Stop gaps fill at the worse opening price. Maximum holding period is 96 15M bars.
 7. Fees and slippage are deducted from every simulated trade. High cost relative to stop-risk is a diagnostic, not a blanket filter. Fee sensitivity is reported at 2/5/10 bps per side with configured slippage held constant. Fixed ₹10,000 notional P&L is additive across trades, not compounded; profit factor is undefined (null) when there are no losing trades.
@@ -96,9 +96,9 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 - The external-sweep first-swing CHoCH is a deterministic approximation; verify the exact swing anchor against the lecture chart examples.
 - Verify exact Mitigation and Reclaim candle-selection rules from complete video examples.
 - Verify the exact liquidity-event anchors for Dealing Range and Last Line of Defence.
-- Add and ablate 5M/1M entry refinement; compare whether it improves net out-of-sample results.
+- Compare 5M lower-timeframe POI refinement with the original 15M baseline. 1M entry refinement remains untested.
 - Validate UTC versus IST/custom daily candle boundaries as a sensitivity study.
-- Extend walk-forward periods and realistic execution/cost data.
+- Extend walk-forward windows and validate realistic execution/cost assumptions. The Strategy Validation Engine now tunes RR thresholds on train data only and reports untouched validation/test segments.
 - Delta perpetuals require a separate data/execution model including funding, mark price, leverage, contract sizing and liquidation. Spot results are not Delta futures validation.
 
 ## Research-only safety policy

@@ -11,6 +11,7 @@ on:
       - 'trade_engine/STRATEGY_VALIDATION.md'
       - 'trade_engine/SMC_RULEBOOK.md'
       - 'tests/test_smc_engine.py'
+      - 'tests/test_strategy_validation.py'
       - '.github/workflows/strategy-validation.yml'
 
 permissions:

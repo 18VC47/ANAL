@@ -569,38 +569,101 @@ def build_bias_context(candles):
     return {"contexts": contexts, "timeframes": {"4h": h4, "1d": daily, "1w": weekly, "1mo": monthly}}
 
 
+def detect_equal_liquidity_pools(candles, structure, tolerance_bps=5.0, max_separation=256):
+    """Detect confirmed EQH/EQL pairs from two independently confirmed swings."""
+    tolerance_bps = float(tolerance_bps)
+    if tolerance_bps <= 0:
+        raise ValueError("tolerance_bps must be positive")
+    pools = []
+    for kind, pivots, source in (
+        ("EQH", structure["short_highs"], "EQUAL_HIGH"),
+        ("EQL", structure["short_lows"], "EQUAL_LOW"),
+    ):
+        ordered = sorted(pivots, key=lambda p: p["index"])
+        seen = set()
+        for left_pos, left in enumerate(ordered):
+            for right in ordered[left_pos + 1:]:
+                if right["index"] - left["index"] > max_separation:
+                    break
+                mean_price = (float(left["price"]) + float(right["price"])) / 2
+                if abs(float(left["price"]) - float(right["price"])) > mean_price * tolerance_bps / 10000.0:
+                    continue
+                pair = (int(left["index"]), int(right["index"]))
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                confirmed = max(int(left["confirm_index"]), int(right["confirm_index"]))
+                pools.append({"kind": kind, "source": source, "pool": "BSL" if kind == "EQH" else "SSL",
+                              "level": mean_price, "price": mean_price, "pivot_indices": list(pair),
+                              "confirm_index": confirmed, "created_index": confirmed})
+    return sorted(pools, key=lambda p: (p["confirm_index"], p["kind"], p["level"]))
+
+
+def _first_external_sweep_choch(candles, structure, sweep, max_wait=32):
+    """Lecture-5 exception: external liquidity sweep then break of first post-sweep LTF swing."""
+    if sweep.get("source") not in ("PDH", "PDL", "EQUAL_HIGH", "EQUAL_LOW"):
+        return None
+    side = sweep["side"]
+    pivots = structure["short_highs"] if side == "LONG" else structure["short_lows"]
+    first = next((p for p in sorted(pivots, key=lambda x: x["index"])
+                  if int(p["index"]) > int(sweep["index"])
+                  and int(p["confirm_index"]) > int(sweep["index"])
+                  and int(p["confirm_index"]) <= int(sweep["index"]) + max_wait), None)
+    if first is None:
+        return None
+    for i in range(int(first["confirm_index"]) + 1, min(len(candles), int(sweep["index"]) + max_wait + 1)):
+        close = _v(candles[i], "c")
+        broken = close > float(first["price"]) if side == "LONG" else close < float(first["price"])
+        if broken:
+            return {"kind": "EXTERNAL_CHOCH_UP" if side == "LONG" else "EXTERNAL_CHOCH_DOWN",
+                    "index": i, "level": float(first["price"]), "swing_index": int(first["index"]),
+                    "reference_kind": first["kind"], "protected": False}
+    return None
+
 def detect_liquidity_sweeps(candles, structure, bias_context):
-    """Wick-through + close-back sweeps of previous-day and confirmed swing pools."""
+    """Wick-through + close-back sweeps of PDH/PDL, swing and EQH/EQL pools."""
     events = []
-    high_at, low_at = defaultdict(list), defaultdict(list)
+    high_at, low_at, equal_at = defaultdict(list), defaultdict(list), defaultdict(list)
     for p in structure["short_highs"]: high_at[p["confirm_index"]].append(p)
     for p in structure["short_lows"]: low_at[p["confirm_index"]].append(p)
-    known_highs, known_lows = [], []
+    equal_pools = detect_equal_liquidity_pools(candles, structure)
+    for pool in equal_pools: equal_at[pool["confirm_index"]].append(pool)
+    known_highs, known_lows, known_equal = [], [], []
     for i, c in enumerate(candles):
         known_highs.extend(high_at.get(i, []))
         known_lows.extend(low_at.get(i, []))
+        known_equal.extend(equal_at.get(i, []))
         ctx = bias_context["contexts"][i]
         if ctx.get("bias") == "NEUTRAL":
             continue
         candidates = []
         if ctx.get("pdh") is not None and _v(c, "h") > ctx["pdh"] and _v(c, "c") < ctx["pdh"]:
-            candidates.append(("BSL", ctx["pdh"], "PDH", None))
+            candidates.append(("BSL", ctx["pdh"], "PDH", None, []))
         if ctx.get("pdl") is not None and _v(c, "l") < ctx["pdl"] and _v(c, "c") > ctx["pdl"]:
-            candidates.append(("SSL", ctx["pdl"], "PDL", None))
+            candidates.append(("SSL", ctx["pdl"], "PDL", None, []))
         for p in reversed(known_highs[-12:]):
             if p["confirm_index"] < i and _v(c, "h") > p["price"] and _v(c, "c") < p["price"]:
-                candidates.append(("BSL", p["price"], "SWING_HIGH", p["index"]))
+                candidates.append(("BSL", p["price"], "SWING_HIGH", p["index"], [p["index"]]))
                 break
         for p in reversed(known_lows[-12:]):
             if p["confirm_index"] < i and _v(c, "l") < p["price"] and _v(c, "c") > p["price"]:
-                candidates.append(("SSL", p["price"], "SWING_LOW", p["index"]))
+                candidates.append(("SSL", p["price"], "SWING_LOW", p["index"], [p["index"]]))
                 break
-        for pool, level, source, swing_index in candidates:
+        for pool in reversed(known_equal[-24:]):
+            if pool["confirm_index"] >= i: continue
+            if pool["kind"] == "EQH" and _v(c, "h") > pool["level"] and _v(c, "c") < pool["level"]:
+                candidates.append(("BSL", pool["level"], pool["source"], None, pool["pivot_indices"]))
+                break
+            if pool["kind"] == "EQL" and _v(c, "l") < pool["level"] and _v(c, "c") > pool["level"]:
+                candidates.append(("SSL", pool["level"], pool["source"], None, pool["pivot_indices"]))
+                break
+        for pool, level, source, swing_index, pivot_indices in candidates:
             side = "LONG" if pool == "SSL" else "SHORT"
             aligned = (side == "LONG" and ctx["bias"] == "BULLISH") or (side == "SHORT" and ctx["bias"] == "BEARISH")
             if aligned:
                 events.append({"index": i, "side": side, "pool": pool, "level": level,
-                               "source": source, "swing_index": swing_index,
+                               "source": source, "swing_index": swing_index, "pivot_indices": pivot_indices,
+                               "external": source in ("PDH", "PDL", "EQUAL_HIGH", "EQUAL_LOW"),
                                "extreme": _v(c, "l") if side == "LONG" else _v(c, "h")})
     return events
 

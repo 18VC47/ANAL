@@ -1247,7 +1247,7 @@ def _segment_results(candles, signals, segments, fee_bps, slippage_bps):
         )
         result[name] = {
             "start_index": start_index, "end_index": end_index,
-            **_metrics(trades), "trades": trades,
+            **_metrics(trades), "trade_records": trades,
         }
     return result
 
@@ -1284,12 +1284,12 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
             "pd_aligned_signals": len(pd_signals),
             "pd_aligned_fraction_pct": round(100 * len(pd_signals) / len(module_signals), 2) if module_signals else 0.0,
             "segments": raw_segments,
-            "trades": {name: raw_segments[name]["trades"] for name in segments},
+            "trades": {name: raw_segments[name]["trade_records"] for name in segments},
             "fill_audit": audit_signal_fills(candles, module_signals, fee_bps, slippage_bps),
             "pd_aligned": {
                 "candidate_signals": len(pd_signals),
                 "segments": pd_segments,
-                "trades": {name: pd_segments[name]["trades"] for name in segments},
+                "trades": {name: pd_segments[name]["trade_records"] for name in segments},
                 "fill_audit": audit_signal_fills(candles, pd_signals, fee_bps, slippage_bps),
             },
         }
@@ -1347,15 +1347,15 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "max_hold_bars": 96, "minimum_rr": 1.5,
         "portfolio_selection_priority": priority,
         "segments": {
-            name: {k: v for k, v in combined[name].items() if k != "trades"}
+            name: {k: v for k, v in combined[name].items() if k != "trade_records"}
             for name in segments
         },
         "pd_filtered_segments": {
-            name: {k: v for k, v in pd_combined[name].items() if k != "trades"}
+            name: {k: v for k, v in pd_combined[name].items() if k != "trade_records"}
             for name in segments
         },
-        "trades": {name: combined[name]["trades"] for name in segments},
-        "pd_filtered_trades": {name: pd_combined[name]["trades"] for name in segments},
+        "trades": {name: combined[name]["trade_records"] for name in segments},
+        "pd_filtered_trades": {name: pd_combined[name]["trade_records"] for name in segments},
         "strategies": strategy_results,
         "signal_sample": selected[-150:],
         "limitations": [

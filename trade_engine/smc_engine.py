@@ -477,7 +477,8 @@ def detect_liquidity_sweeps(candles, structure, bias_context):
                 break
         for pool, level, source, swing_index in candidates:
             side = "LONG" if pool == "SSL" else "SHORT"
-            if side == ctx["bias"]:
+            aligned = (side == "LONG" and ctx["bias"] == "BULLISH") or (side == "SHORT" and ctx["bias"] == "BEARISH")
+            if aligned:
                 events.append({"index": i, "side": side, "pool": pool, "level": level,
                                "source": source, "swing_index": swing_index,
                                "extreme": _v(c, "l") if side == "LONG" else _v(c, "h")})

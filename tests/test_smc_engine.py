@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal, _metrics,
     _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
-    aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
+    aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
     detect_equal_liquidity_pools, detect_fvgs, detect_liquidity_sweeps,
     intermediate_swings, map_structure, run_backtest, validate_candles,
 )
@@ -113,6 +113,18 @@ def test_weekly_and_monthly_period_boundaries_are_utc_calendar_periods():
     monthly = aggregate_periods(candles, "1mo")
     assert weekly and monthly
     assert monthly[0]["t"] == candles[0]["t"]
+
+
+def test_intraday_aggregation_from_5m_requires_complete_contiguous_group():
+    width = 5 * 60 * 1000
+    candles = [bar(i, 100 + i, 102 + i, 98 + i, 101 + i, width=width)
+               for i in range(3)]
+    fifteen = aggregate_intraday(candles, 15, base_minutes=5)
+    assert len(fifteen) == 1
+    assert fifteen[0]["o"] == candles[0]["o"]
+    assert fifteen[0]["c"] == candles[-1]["c"]
+    assert fifteen[0]["h"] == max(c["h"] for c in candles)
+    assert aggregate_intraday(candles[:1] + candles[2:], 15, base_minutes=5) == []
 
 
 def test_period_aggregation_supports_complete_five_minute_bars():

@@ -12,10 +12,14 @@
       {
         "key": "watch:5m:LONG:FVG:49698.2",
         "time": "2026-12-25T07:08:48.217650+05:30"
+      },
+      {
+        "key": "watch:5m:LONG:FVG:49534.4",
+        "time": "2026-12-25T13:36:32.806952+05:30"
       }
     ]
   },
-  "last_scan": "2026-12-25T07:08:47.514212+05:30",
+  "last_scan": "2026-12-25T13:36:31.447028+05:30",
   "snapshots": [
     {
       "time": "2026-12-25T03:07:53.571133+05:30",
@@ -225,6 +229,59 @@
           "price": 49318.51,
           "trend": "Bullish",
           "bias": "Bullish",
+          "event": "No confirmed swing break"
+        }
+      }
+    },
+    {
+      "time": "2026-12-25T13:36:31.447023+05:30",
+      "timeframes": {
+        "5m": {
+          "price": 49933.26,
+          "trend": "Bullish",
+          "bias": "Neutral",
+          "event": "Bullish BOS candidate"
+        },
+        "15m": {
+          "price": 49836.98,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "30m": {
+          "price": 49836.98,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "1h": {
+          "price": 49836.98,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "2h": {
+          "price": 49836.98,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "No confirmed swing break"
+        },
+        "4h": {
+          "price": 49836.98,
+          "trend": "Bullish",
+          "bias": "Bullish",
+          "event": "Bullish BOS candidate"
+        },
+        "1d": {
+          "price": 49212.94,
+          "trend": "Neutral",
+          "bias": "Neutral",
+          "event": "No confirmed swing break"
+        },
+        "45m": {
+          "price": 49476.19,
+          "trend": "Bullish",
+          "bias": "Neutral",
           "event": "No confirmed swing break"
         }
       }

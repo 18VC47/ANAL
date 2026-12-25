@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: chartlab-btcusdt-strategy-validation
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   validate:
@@ -51,6 +51,14 @@ jobs:
             --max-candles 220000 \
             --output-dir reports
 
+      - name: Run BTCUSDT 15m timeframe comparator
+        run: |
+          python trade_engine/strategy_validation.py \
+            --days 730 \
+            --timeframe 15m \
+            --max-candles 80000 \
+            --output-dir reports/15m
+
       - name: Run separate Delta BTCUSD perpetual benchmark
         id: delta
         continue-on-error: true
@@ -79,6 +87,7 @@ jobs:
           path: |
             reports/strategy_validation.json
             reports/strategy_validation_trades.csv
+            reports/15m/*
             reports/delta/*
             reports/delta_benchmark_status.txt
           if-no-files-found: warn

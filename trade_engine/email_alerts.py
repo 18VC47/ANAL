@@ -50,7 +50,10 @@ def build_trade_email(signal, backtest):
     t1 = entry + (1 if side == "LONG" else -1) * abs(entry - stop)
     htf, fib = signal.get("htf_bias") or {}, signal.get("fib") or {}
     conf = signal.get("confluences") or signal.get("notes") or []
-    reasons = [f"1H directional bias: {htf.get('1h', 'N/A')}",
+    strategy_label = str(signal.get("strategy", "legacy_setup")).replace("_", " ").title()
+    reasons = [f"Strategy engine: {strategy_label}",
+               f"Market regime: {signal.get('regime', 'N/A')}",
+               f"1H directional bias: {htf.get('1h', 'N/A')}",
                f"4H directional bias: {htf.get('4h', 'N/A')}",
                "POI / confluences: " + (", ".join(conf) if conf else "See levels")]
     if fib.get("location"):
@@ -75,7 +78,7 @@ def build_trade_email(signal, backtest):
             f"WHY THIS SETUP\n{_list(reasons)}\n\nEXECUTION PLAN\n{_list(plan)}\n\n"
             "RISK MANAGEMENT\nA valid setup can still hit its stop. Keep position size within predefined account risk; "
             "slippage and fast markets can change realised exits. Analysis alert only; no order is placed.\n\n"
-            f"HISTORICAL BASELINE (context only)\n{baseline}\nThis is not a prediction for this individual trade.")
+            f"MATCHING STRATEGY OUT-OF-SAMPLE VALIDATION\n{baseline}\n{backtest.get('sample', 'Historical results are context, not a prediction.')}")
     esc = lambda x: html.escape(str(x))
     reason_html = "".join(f"<li>{esc(x)}</li>" for x in reasons)
     plan_html = "".join(f"<li>{esc(x)}</li>" for x in plan)
@@ -90,7 +93,7 @@ def build_trade_email(signal, backtest):
 <tr><td>Planned R:R</td><td align="right"><b>1:{rr:.2f}</b></td></tr></table>
 <h2>Why this setup</h2><ul style="line-height:1.65">{reason_html}</ul><h2>Execution plan</h2><ol style="line-height:1.65">{plan_html}</ol>
 <p style="padding:14px;background:#f5f7fa;border-radius:9px;font-size:13px;line-height:1.6"><b>Risk management:</b> A valid setup can still hit its stop. Keep size within predefined account risk; slippage can change realised exits. Analysis only — no order is placed.</p>
-<small style="color:#64748b">Historical baseline: {esc(baseline)}. Historical stats are context, not a prediction.</small></main></div></body></html>"""
+<small style="color:#64748b">Matching strategy OOS validation: {esc(baseline)}. Historical stats are context, not a prediction.</small></main></div></body></html>"""
     msg = EmailMessage()
     msg["Subject"] = f"ChartLab | BTCUSDT {side} plan | {signal.get('timeframe','N/A')} | R:R 1:{rr:.2f}"
     msg.set_content(text)
@@ -104,22 +107,39 @@ def build_watchlist_email(idea):
     trigger, invalid = float(idea["trigger"]), float(idea["invalidation"])
     direction = "above" if side == "LONG" else "below"
     htf = idea.get("htf_bias") or {}
-    thesis = (f"Price is approaching potential demand. The long idea activates only after a completed {idea.get('timeframe')} candle closes above the trigger and holds its retest."
-              if side == "LONG" else
-              f"Price is approaching potential supply. The short idea activates only after a completed {idea.get('timeframe')} candle closes below the trigger and rejects its retest.")
-    reasons = [f"1H bias: {htf.get('1h','N/A')}", f"4H bias: {htf.get('4h','N/A')}",
+    strategy = idea.get("strategy", "")
+    is_breakout = strategy == "breakout_retest"
+    if is_breakout:
+        thesis = (f"The 1H 20-bar breakout is already confirmed. The trade is not active yet: wait for price to revisit the breakout level and a completed 15M candle to reject/hold that level in the breakout direction."
+                  if side == "LONG" else
+                  f"The 1H 20-bar breakdown is already confirmed. The trade is not active yet: wait for price to revisit the breakdown level and a completed 15M candle to reject/hold that level in the breakdown direction.")
+        trigger_label = f"Retest hold level: {price(trigger)}"
+        plan = [f"Watch for a pullback into the retest zone {price(zone[0])}–{price(zone[1])}.",
+                f"Require a completed 15M candle to close {direction} {price(trigger)} after the retest.",
+                "Do not chase the original breakout candle; wait for the retest and rejection.",
+                f"Cancel the setup if price crosses the invalidation level {price(invalid)} first.",
+                "Define the actual stop and target from the retest swing before any entry."]
+    else:
+        thesis = (f"Price is approaching potential demand. The long idea activates only after a completed {idea.get('timeframe')} candle closes above the trigger and holds its retest."
+                  if side == "LONG" else
+                  f"Price is approaching potential supply. The short idea activates only after a completed {idea.get('timeframe')} candle closes below the trigger and rejects its retest.")
+        trigger_label = f"Trigger: close {direction} {price(trigger)}"
+        plan = [f"Watch POI {price(zone[0])}–{price(zone[1])}.",
+                f"Wait for a completed candle close {direction} {price(trigger)}.",
+                "After the break, wait for a retest and a clear hold/rejection before considering entry.",
+                f"Cancel the idea if price invalidates the zone at {price(invalid)} first.",
+                "Set actual entry, stop and target from the retest structure; this alert does not invent those levels."]
+
+    reasons = [f"Strategy engine: {str(strategy or 'legacy_setup').replace('_', ' ').title()}",
+               f"Market regime: {idea.get('regime', 'N/A')}",
+               f"1H bias: {htf.get('1h','N/A')}", f"4H bias: {htf.get('4h','N/A')}",
                f"Zone: {idea.get('zone_kind','POI')}", f"Liquidity: {idea.get('liquidity_context','N/A')}",
                f"Premium/discount: {idea.get('premium_discount','N/A')}",
                "Candle read: " + (", ".join(idea.get("candle_tags") or []) or "No standout pattern")]
-    plan = [f"Watch POI {price(zone[0])}–{price(zone[1])}.",
-            f"Wait for a completed candle close {direction} {price(trigger)}.",
-            "After the break, wait for a retest and a clear hold/rejection before considering entry.",
-            f"Cancel the idea if price invalidates the zone at {price(invalid)} first.",
-            "Set actual entry, stop and target from the retest structure; this alert does not invent those levels."]
     text = (f"CHARTLAB | BTCUSDT {side} WATCH PLAN\n\nMARKET THESIS\n{thesis}\n\n"
-            f"POINT OF INTEREST\n{price(zone[0])} – {price(zone[1])}\nTrigger: close {direction} {price(trigger)}\n"
+            f"POINT OF INTEREST\n{price(zone[0])} – {price(zone[1])}\n{trigger_label}\n"
             f"Invalidation: {price(invalid)}\n\nANALYSIS\n{_list(reasons)}\n\nEXECUTION PLAN\n{_list(plan)}\n\n"
-            "Developing setup, not an entry yet. Wait for trigger + retest and define risk before entry. No order is placed.")
+            "Developing setup, not an entry yet. Wait for the stated confirmation and define risk before entry. No order is placed.")
     esc = lambda x: html.escape(str(x))
     reason_html = "".join(f"<li>{esc(x)}</li>" for x in reasons)
     plan_html = "".join(f"<li>{esc(x)}</li>" for x in plan)
@@ -128,15 +148,14 @@ def build_watchlist_email(idea):
 <header style="padding:22px 26px;background:#14243a;color:white"><small style="letter-spacing:1.5px;color:#b8c8dd">CHARTLAB MARKET INTELLIGENCE</small>
 <h1>BTCUSDT · {esc(side)} WATCH PLAN</h1><div>{esc(idea.get('timeframe','N/A'))} · CONDITIONAL SETUP</div></header>
 <main style="padding:22px 26px"><h2>Market thesis</h2><p style="line-height:1.6">{esc(thesis)}</p>
-<h2>Key levels</h2><p>POI: <b>{esc(price(zone[0]))} – {esc(price(zone[1]))}</b><br>Trigger: <b>Close {esc(direction)} {esc(price(trigger))}</b><br>Invalidation: <b>{esc(price(invalid))}</b></p>
+<h2>Key levels</h2><p>POI: <b>{esc(price(zone[0]))} – {esc(price(zone[1]))}</b><br>{esc(trigger_label)}<br>Invalidation: <b>{esc(price(invalid))}</b></p>
 <h2>Analysis</h2><ul style="line-height:1.65">{reason_html}</ul><h2>Execution plan</h2><ol style="line-height:1.65">{plan_html}</ol>
-<p style="padding:14px;background:#f5f7fa;border-radius:9px;font-size:13px">Developing setup — not an entry yet. Wait for trigger + retest and define risk before entry. No order is placed.</p></main></div></body></html>"""
+<p style="padding:14px;background:#f5f7fa;border-radius:9px;font-size:13px">Developing setup — not an entry yet. Wait for confirmation and define risk before entry. No order is placed.</p></main></div></body></html>"""
     msg = EmailMessage()
     msg["Subject"] = f"ChartLab | BTCUSDT {side} watch | {idea.get('timeframe','N/A')} | Conditional setup"
     msg.set_content(text)
     msg.add_alternative(html_body, subtype="html")
     return msg
-
 
 def send_signal(signal, backtest):
     _send(build_trade_email(signal, backtest))

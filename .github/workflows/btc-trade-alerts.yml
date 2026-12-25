@@ -37,7 +37,7 @@ jobs:
           MAX_EMAILS_PER_DAY: '4'
           MIN_RR: '2.0'
           PREFERRED_RR: '3.0'
-          HISTORY_DAYS: '120'
+          HISTORY_DAYS: '300'
         run: python live_scanner.py --once
 
       - name: Persist journal and backtest

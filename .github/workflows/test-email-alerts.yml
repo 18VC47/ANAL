@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'trade_engine/email_alerts.py'
+      - 'trade_engine/regime_engine.py'
+      - 'trade_engine/live_scanner.py'
+      - 'trade_engine/config.py'
       - 'tests/**'
       - '.github/workflows/test-email-alerts.yml'
   workflow_dispatch:
@@ -20,4 +23,4 @@ jobs:
       - name: Install test runner
         run: python -m pip install pytest
       - name: Run email template tests
-        run: python -m pytest -q tests/test_email_alerts.py
+        run: python -m pytest -q tests

@@ -39,3 +39,19 @@ def test_watchlist_has_trigger_and_invalidation_but_no_fake_target():
     assert "Cancel the idea" in body
     assert "does not invent those levels" in body
     assert "Take-profit:" not in body
+
+
+def test_breakout_watchlist_explains_breakout_is_already_confirmed():
+    idea = {
+        "side": "LONG", "timeframe": "15m", "entry_zone": [100, 101],
+        "trigger": 100.5, "invalidation": 98.5,
+        "strategy": "breakout_retest", "regime": "TRENDING",
+        "zone_kind": "20-bar breakout retest",
+        "htf_bias": {"1h": "Bullish", "4h": "Bullish"},
+        "liquidity_context": "Completed 1H Donchian breakout",
+    }
+    msg = email_alerts.build_watchlist_email(idea)
+    body = msg.get_body(preferencelist=("plain",)).get_content()
+    assert "breakout is already confirmed" in body
+    assert "pullback into the retest zone" in body
+    assert "Do not chase the original breakout candle" in body

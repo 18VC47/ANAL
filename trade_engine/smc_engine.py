@@ -576,7 +576,10 @@ def find_smc_signals(candles, min_rr=1.5, max_wait=24, retest_wait=32):
             if i > a["retest_expiry"]:
                 continue
             side = a["side"]
-            touched = _v(bar, "l") <= a["zone_high"] and _v(bar, "h") >= a["zone_low"]
+            entry_limit = a["zone_mid"]
+            # A resting limit is assumed to have been placed after CHoCH and before
+            # the retest; require the retest candle to trade through the midpoint.
+            touched = _v(bar, "l") <= entry_limit <= _v(bar, "h")
             confirmed = touched and (
                 (_v(bar, "c") > a["zone_mid"] and _v(bar, "c") > _v(bar, "o"))
                 if side == "LONG" else
@@ -596,16 +599,16 @@ def find_smc_signals(candles, min_rr=1.5, max_wait=24, retest_wait=32):
                 candidates.extend(p["price"] for p in structure["short_highs"]
                                   if p["confirm_index"] < i and p["price"] > _v(bar, "c"))
                 target = min(candidates) if candidates else None
-                risk = _v(bar, "c") - stop
-                reward = target - _v(bar, "c") if target is not None else 0
+                risk = entry_limit - stop
+                reward = target - entry_limit if target is not None else 0
             else:
                 candidates.extend(x for x in (ctx.get("pdl"), ctx.get("dealing_range_low"))
                                   if x is not None and x < _v(bar, "c"))
                 candidates.extend(p["price"] for p in structure["short_lows"]
                                   if p["confirm_index"] < i and p["price"] < _v(bar, "c"))
                 target = max(candidates) if candidates else None
-                risk = stop - _v(bar, "c")
-                reward = _v(bar, "c") - target if target is not None else 0
+                risk = stop - entry_limit
+                reward = entry_limit - target if target is not None else 0
             rr = reward / risk if risk > 0 else 0
             if target is not None and risk > 0 and rr >= min_rr:
                 poi = "POI3_LAST_OB_BEFORE_CHOCH"
@@ -614,7 +617,8 @@ def find_smc_signals(candles, min_rr=1.5, max_wait=24, retest_wait=32):
                 elif a["source"] in ("SWING_HIGH", "SWING_LOW"):
                     poi = "INTERNAL_LIQUIDITY_SWEEP_POI"
                 signals.append({
-                    "signal_index": i, "side": side, "entry_reference": _v(bar, "c"),
+                    "signal_index": i, "side": side, "entry_reference": entry_limit,
+                    "entry_mode": "LIMIT_POI_MID", "entry_limit": entry_limit,
                     "stop": stop, "target": target, "planned_rr": round(rr, 3),
                     "zone": [a["zone_low"], a["zone_high"]], "poi_module": poi,
                     "setup": "HTF_BIAS_SWEEP_CHOCH_OB_FVG_RETEST",
@@ -642,8 +646,15 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         if not s:
             i += 1
             continue
-        entry_i = i + 1
-        entry = _v(candles[entry_i], "o")
+        if s.get("entry_mode") == "LIMIT_POI_MID":
+            entry_i = i
+            entry = float(s["entry_limit"])
+            if not (_v(candles[entry_i], "l") <= entry <= _v(candles[entry_i], "h")):
+                i += 1
+                continue
+        else:
+            entry_i = i + 1
+            entry = _v(candles[entry_i], "o")
         stop, target, side = s["stop"], s["target"], s["side"]
         risk = entry - stop if side == "LONG" else stop - entry
         reward = target - entry if side == "LONG" else entry - target
@@ -673,6 +684,7 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         risk_notional = min(100.0 / max(risk / entry, 1e-12), 10000.0)
         trades.append({
             **{k: s[k] for k in ("side", "setup", "poi_module", "liquidity_source", "bias")},
+            "entry_mode": s.get("entry_mode", "NEXT_OPEN"),
             "entry_time": int(candles[entry_i]["t"]), "exit_time": int(candles[exit_i]["t"]),
             "entry": round(entry, 2), "stop": round(stop, 2), "target": round(target, 2),
             "exit": round(exit_price, 2), "outcome": outcome,
@@ -695,27 +707,37 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
 
 
 def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
-    """Explain why candidate signals are or are not executable at the next open."""
+    """Explain fill eligibility using the signal's declared entry model."""
     cost_rate = 2 * (fee_bps + slippage_bps) / 10000
     counts = defaultdict(int)
     rows = []
     for s in signals:
         i = int(s["signal_index"])
-        if i + 1 >= len(candles):
-            reason = "no_next_bar"
-            entry = risk = reward = actual_rr = cost_r = None
+        if s.get("entry_mode") == "LIMIT_POI_MID":
+            entry_i = i
+            entry = float(s["entry_limit"])
+        elif i + 1 < len(candles):
+            entry_i = i + 1
+            entry = _v(candles[entry_i], "o")
         else:
-            entry = _v(candles[i + 1], "o")
+            entry_i = None
+            entry = None
+        risk = reward = actual_rr = cost_r = None
+        if entry_i is None:
+            reason = "no_entry_bar"
+        elif not (_v(candles[entry_i], "l") <= entry <= _v(candles[entry_i], "h")):
+            reason = "limit_not_touched"
+        else:
             stop, target, side = float(s["stop"]), float(s["target"]), s["side"]
             risk = entry - stop if side == "LONG" else stop - entry
             reward = target - entry if side == "LONG" else entry - target
             if risk <= 0 or reward <= 0:
-                reason, actual_rr, cost_r = "gap_invalidated_setup", None, None
+                reason, actual_rr, cost_r = "entry_invalidated_setup", None, None
             else:
                 actual_rr = reward / risk
                 cost_r = cost_rate * entry / risk
                 if actual_rr < 1.5:
-                    reason = "next_open_rr_below_1_5"
+                    reason = "actual_entry_rr_below_1_5"
                 elif cost_r > 0.25:
                     reason = "round_trip_costs_above_0_25R"
                 else:
@@ -724,8 +746,9 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
         rows.append({
             "signal_index": i, "side": s["side"], "poi_module": s["poi_module"],
             "planned_rr_at_signal_close": s["planned_rr"],
-            "next_open": round(entry, 2) if entry is not None else None,
-            "actual_rr_at_next_open": round(actual_rr, 3) if actual_rr is not None else None,
+            "entry_mode": s.get("entry_mode", "NEXT_OPEN"),
+            "entry_price": round(entry, 2) if entry is not None else None,
+            "actual_rr_at_entry": round(actual_rr, 3) if actual_rr is not None else None,
             "estimated_cost_R": round(cost_r, 3) if cost_r is not None else None,
             "decision": reason,
         })

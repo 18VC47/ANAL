@@ -196,3 +196,23 @@ def test_fill_audit_explains_next_open_rr_and_cost_rejections():
     assert audit["eligible_next_open_fills"] == 0
     assert audit["rejected_by_reason"]["next_open_rr_below_1_5"] == 1
     assert audit["rejected_by_reason"]["round_trip_costs_above_0_25R"] == 1
+
+
+def test_poi_midpoint_limit_entry_uses_retest_bar_and_stop_first():
+    candles = [
+        bar(0, 100, 101, 99.5, 100.7),
+        bar(1, 100.7, 103, 100.2, 102.5),
+        bar(2, 102.5, 103, 102, 102.7),
+    ]
+    signals = [{
+        "signal_index": 0, "side": "LONG", "entry_mode": "LIMIT_POI_MID",
+        "entry_limit": 100, "stop": 99, "target": 102,
+        "setup": "TEST", "poi_module": "TEST_POI",
+        "liquidity_source": "PDL", "bias": "BULLISH",
+    }]
+    trades = _simulate(candles, signals, fee_bps=5, slippage_bps=2, max_hold=3)
+    assert len(trades) == 1
+    assert trades[0]["entry_mode"] == "LIMIT_POI_MID"
+    assert trades[0]["entry"] == 100
+    assert trades[0]["entry_time"] == candles[0]["t"]
+    assert trades[0]["outcome"] == "WIN"

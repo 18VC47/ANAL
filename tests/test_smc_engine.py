@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
-    _classify_structure_break, _first_external_sweep_choch, _metrics,
+    _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal, _metrics,
     _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
     aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
     detect_equal_liquidity_pools, detect_fvgs, detect_liquidity_sweeps,
@@ -168,6 +168,35 @@ def test_next_open_execution_stop_first_and_costs():
     assert trades[0]["outcome"] == "LOSS"
     assert trades[0]["exit"] == 99
     assert trades[0]["fixed_10000_inr"]["fees_slippage_inr"] == 14.0
+
+
+def test_poi_retest_requires_first_fresh_touch_and_directional_rejection():
+    candles = [bar(i, 105, 106, 104, 105) for i in range(16)]
+    candles[14] = bar(14, 100.1, 101.3, 99.6, 100.6)
+    structure = {"short_highs": [], "short_lows": []}
+    bias = {"contexts": [
+        {"bias": "BULLISH", "h4_structure": "BULLISH",
+         "pdh": 110, "pdl": 90, "dealing_range_high": 110,
+         "dealing_range_low": 90}
+        for _ in candles
+    ]}
+    zone = {"low": 99, "high": 101, "mid": 100,
+            "created_index": 0, "source_index": 0, "kind": "OB"}
+    signal = _first_limit_retest_signal(
+        candles, structure, bias, zone, "LONG", "TEST_POI", "FRESH_RETEST",
+        start_index=1, max_wait=15, min_rr=1.0,
+    )
+    assert signal is not None
+    assert signal["signal_index"] == 14
+    assert signal["entry_mode"] == "NEXT_OPEN_AFTER_REJECTION"
+
+    consumed = [dict(c) for c in candles]
+    consumed[10] = bar(10, 99.5, 101.1, 99.3, 99.8)
+    no_later_revisit = _first_limit_retest_signal(
+        consumed, structure, bias, zone, "LONG", "TEST_POI", "CONSUMED_RETEST",
+        start_index=12, max_wait=15, min_rr=1.0,
+    )
+    assert no_later_revisit is None
 
 
 def test_simulate_rr_threshold_is_configurable_and_reports_1000_inr_notional():

@@ -72,6 +72,92 @@ jobs:
           cp delta_btc_futures_backtest.json reports/delta/
           cp delta_btc_futures_trades.csv reports/delta/
 
+      - name: Build side-by-side research summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path("reports")
+          comparison = {
+              "note": (
+                  "Binance BTCUSDT spot POI strategies and Delta BTCUSD perpetual are "
+                  "independent hypotheses on different data/contract models. Do not "
+                  "interpret them as a like-for-like or same-signal comparison."
+              ),
+              "binance_btcusdt_5m": None,
+              "binance_btcusdt_15m": None,
+              "delta_btcusd_perpetual": None,
+          }
+
+          main_report = root / "strategy_validation.json"
+          if main_report.exists():
+              data = json.loads(main_report.read_text())
+              comparison["binance_btcusdt_5m"] = {
+                  "symbol": data.get("symbol"),
+                  "venue": data.get("venue"),
+                  "timeframe": data.get("timeframe"),
+                  "candles": data.get("candles"),
+                  "start_utc": data.get("start_utc"),
+                  "end_utc": data.get("end_utc"),
+                  "strategies": {
+                      key: {
+                          "candidates_at_1r": value.get("candidate_signals_at_1r"),
+                          "frozen_rr_threshold": value.get("frozen_rr_threshold"),
+                          "selection_reason": value.get("threshold_selection_reason"),
+                          "test": value.get("frozen_strategy", {}).get("test"),
+                      }
+                      for key, value in data.get("strategies", {}).items()
+                  },
+              }
+
+          report_15m = root / "15m" / "strategy_validation.json"
+          if report_15m.exists():
+              data = json.loads(report_15m.read_text())
+              comparison["binance_btcusdt_15m"] = {
+                  "symbol": data.get("symbol"),
+                  "venue": data.get("venue"),
+                  "timeframe": data.get("timeframe"),
+                  "candles": data.get("candles"),
+                  "start_utc": data.get("start_utc"),
+                  "end_utc": data.get("end_utc"),
+                  "strategies": {
+                      key: {
+                          "candidates_at_1r": value.get("candidate_signals_at_1r"),
+                          "frozen_rr_threshold": value.get("frozen_rr_threshold"),
+                          "selection_reason": value.get("threshold_selection_reason"),
+                          "test": value.get("frozen_strategy", {}).get("test"),
+                      }
+                      for key, value in data.get("strategies", {}).items()
+                  },
+              }
+
+          delta_report = Path("delta_btc_futures_backtest.json")
+          if delta_report.exists():
+              data = json.loads(delta_report.read_text())
+              comparison["delta_btcusd_perpetual"] = {
+                  "exchange": data.get("exchange"),
+                  "symbol": data.get("symbol"),
+                  "contract_type": data.get("contract_type"),
+                  "period_days": data.get("period_days"),
+                  "candles_5m": data.get("candles_5m"),
+                  "mark_candles_5m": data.get("mark_candles_5m"),
+                  "funding_observations": data.get("funding_observations"),
+                  "strategy": data.get("strategy"),
+                  "assumptions": data.get("assumptions"),
+                  "warnings": data.get("warnings"),
+                  "results": {
+                      key: {k: v for k, v in value.items() if k != "trade_details"}
+                      for key, value in data.get("results", {}).items()
+                  },
+              }
+
+          (root / "strategy_validation_comparison.json").write_text(
+              json.dumps(comparison, indent=2), encoding="utf-8"
+          )
+          PY
+
       - name: Record Delta benchmark status
         if: always()
         env:
@@ -88,6 +174,7 @@ jobs:
           path: |
             reports/strategy_validation.json
             reports/strategy_validation_trades.csv
+            reports/strategy_validation_comparison.json
             reports/15m/*
             reports/delta/*
             reports/delta_benchmark_status.txt

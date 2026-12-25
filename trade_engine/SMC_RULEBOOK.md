@@ -35,17 +35,18 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 - The transcript's Order Flow terminology is treated as price-structure context, not footprint delta or order-book imbalance.
 
 ### Lecture 5 — External and Internal Liquidity
-- External pools include PDH/PDL and significant swing highs/lows.
+- External pools include PDH/PDL, significant swing highs/lows, and EQH/EQL formed by at least two confirmed near-equal swings.
 - Internal pools include smaller swings within larger structure.
-- Sweep candidate requires wick-through and close back across a level already known at that time.
+- Sweep candidate requires wick-through and close back across a level already known at that time; an EQH/EQL pool is unavailable until both component pivots are confirmed.
 - A sweep is interpreted with higher-timeframe direction; it does not automatically reverse the trend.
-- V2 detects previous-day and confirmed swing-pool sweeps.
+- After an external PDH/PDL/EQH/EQL sweep, Lecture 5 treats the first confirmed post-sweep LTF swing break as a reversal CHoCH candidate. This is a separate exception to ordinary IDM labelling.
 
 ### Lecture 6 — Four POI modules
 - POI 1 — IDM Sweep: confirmed IDM swing is wicked through and candle body closes back across it (IFSC-style reclaim); execution is next 15M open.
 - POI 2 — First OB beyond IDM: IDM is invalidated by body close; identify the first subsequent OB/AOB beyond that level and wait for its retest.
 - POI 3 — Last OB before CHoCH: use the last relevant opposing-candle OB/AOB associated with the structure-changing CHoCH; wait for its retest.
 - POI 4 — BOS/CHoCH Sweep: wick sweep and reclaim of a swing level previously used by a BOS/CHoCH event.
+- POI 5 — External Sweep MSS: after PDH/PDL/EQH/EQL liquidity is swept in the HTF bias direction, break the first confirmed post-sweep LTF swing, then wait for a causal OB/AOB or OB/FVG POI retest.
 - Modules are tested independently. The portfolio comparator resolves same-candle signals by a fixed, documented priority.
 - Speaker-provided percentages/probabilities are not encoded as assumed win rates.
 
@@ -86,12 +87,13 @@ Scope: Binance BTCUSDT spot OHLCV, 15-minute execution. This is an explicit mech
 9. No parameters are optimised against the final test segment.
 
 ## V2 module IDs
-- `POI1_IDM_SWEEP`, `POI2_FIRST_OB_BEYOND_IDM`, `POI3_LAST_OB_BEFORE_CHOCH`, `POI4_BOS_CHOCH_SWEEP`
+- `POI1_IDM_SWEEP`, `POI2_FIRST_OB_BEYOND_IDM`, `POI3_LAST_OB_BEFORE_CHOCH`, `POI4_BOS_CHOCH_SWEEP`, `POI5_EXTERNAL_SWEEP_MSS_RETEST`
 - `ADV_AOB_RETEST`, `ADV_MITIGATION_RETEST`, `ADV_BREAKER_RETEST`, `ADV_REJECTION_RETEST`, `ADV_RECLAIM_RETEST`
 - Each module reports raw and `pd_aligned` signals/trades separately; the portfolio also reports raw and PD-filtered results.
 
 ## Known gaps before live alert activation
-- Validate exact IDM selection, OB grouping and all four POI boundaries against complete visual lecture examples.
+- Validate exact IDM selection, OB grouping and all five POI boundaries against complete visual lecture examples.
+- The external-sweep first-swing CHoCH is a deterministic approximation; verify the exact swing anchor against the lecture chart examples.
 - Verify exact Mitigation and Reclaim candle-selection rules from complete video examples.
 - Verify the exact liquidity-event anchors for Dealing Range and Last Line of Defence.
 - Add and ablate 5M/1M entry refinement; compare whether it improves net out-of-sample results.

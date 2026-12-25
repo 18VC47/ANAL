@@ -5,7 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
-    _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal, _metrics,
+    _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
+    _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
     _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
     aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
     detect_equal_liquidity_pools, detect_fvgs, detect_liquidity_sweeps,
@@ -96,6 +97,57 @@ def test_bos_requires_body_close_not_wick_only():
     wick_only[7]["c"] = 11.8
     structure = map_structure(wick_only)
     assert not any(e["kind"] == "BOS_UP" and e["index"] == 7 for e in structure["events"])
+
+
+def test_indexed_nearest_liquidity_targets_match_exact_confirmed_pivot_scan():
+    candles = [
+        bar(0, 100, 101, 99, 100),
+        bar(1, 100, 102, 99, 100.5),
+        bar(2, 100.5, 103, 99, 101),
+        bar(3, 101, 102, 98, 100),
+        bar(4, 100, 103, 97, 102),
+        bar(5, 102, 104, 96, 98),
+    ]
+    structure = {
+        "short_highs": [
+            {"index": 0, "confirm_index": 1, "price": 105},
+            {"index": 2, "confirm_index": 3, "price": 103},
+            {"index": 4, "confirm_index": 5, "price": 107},
+        ],
+        "short_lows": [
+            {"index": 0, "confirm_index": 1, "price": 95},
+            {"index": 2, "confirm_index": 3, "price": 97},
+            {"index": 4, "confirm_index": 5, "price": 93},
+        ],
+    }
+    _prepare_nearest_liquidity_targets(candles, structure)
+    for i, candle in enumerate(candles):
+        entry = candle["c"]
+        context = {
+            "pdh": 110, "dealing_range_high": 120,
+            "pdl": 90, "dealing_range_low": 88,
+        }
+        expected_highs = [
+            p["price"] for p in structure["short_highs"]
+            if p["confirm_index"] < i and p["price"] > entry
+        ]
+        expected_lows = [
+            p["price"] for p in structure["short_lows"]
+            if p["confirm_index"] < i and p["price"] < entry
+        ]
+        high_options = [110, 120] + expected_highs
+        low_options = [90, 88] + expected_lows
+        assert _nearest_liquidity_target(candles, structure, context, i, "LONG", entry) == min(
+            [x for x in high_options if x > entry], default=None
+        )
+        assert _nearest_liquidity_target(candles, structure, context, i, "SHORT", entry) == max(
+            [x for x in low_options if x < entry], default=None
+        )
+
+    # Retest entries use a POI midpoint rather than the signal close; they must
+    # fall back to the exact price-filtered scan, not reuse the close cache.
+    context = {"pdh": 110, "dealing_range_high": 120}
+    assert _nearest_liquidity_target(candles, structure, context, 4, "LONG", 104.5) == 105
 
 
 def test_period_aggregation_discards_partial_period_and_keeps_complete_day():

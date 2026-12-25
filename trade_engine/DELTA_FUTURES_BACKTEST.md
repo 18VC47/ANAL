@@ -25,10 +25,10 @@ These are reproducible OHLCV proxies, not claims about institutional order flow 
 - Starting equity scenarios: ₹1,000 / ₹2,500 / ₹5,000 / ₹10,000.
 - Leverage scenarios: 1x / 2x / 3x / 5x.
 - Risk sizing: 1% of current equity at stop, capped by equity × leverage.
-- BTC contract lot size assumption: 0.001 BTC; quantity rounds down.
+- BTCUSD lot step: 0.001 BTC. Target INR notional is converted to BTC using entry price × USD/INR before rounding down; the executed INR notional can be below target due to lot rounding.
 - Taker fee assumption 0.05% per side plus 18% GST on fee; slippage 2 bps per side.
-- Funding uses historical Delta funding observations; positive funding is paid by longs and received by shorts.
+- Funding uses historical Delta funding observations; positive funding is paid by longs and received by shorts. Confirm the series timestamp and unit semantics before relying on funding P&L.
 - USD/INR is a configurable constant assumption (default 86), not a historical FX series.
 
 ## Critical limitations
-This is not a broker-grade execution simulator. The liquidation calculation is only an isolated-margin approximation and does not reproduce Delta's tiered maintenance-margin schedule, bankruptcy price, liquidation fee, mark-price intrabar path, or partial liquidation. Historical mark candles are downloaded for audit, but the current proxy should not be treated as an exact liquidation event. Funding series units/timestamps and API coverage must be checked in each run's output. Minimum lot size can make ₹1,000 and ₹2,500 scenarios infeasible at some leverage levels. Do not use results for live trading without independent validation, out-of-sample testing and paper trading.
+This is not a broker-grade execution simulator. Higher-timeframe availability is interval-aware: 15m/1h/4h/1d candles are exposed only after their own interval closes, and aggregation drops incomplete or gapped bars. The simplified isolated-margin proxy now checks historical mark-price OHLC and applies the published base/scaled MMR formula, but it still does not reproduce Delta's exact bankruptcy price, liquidation fee, partial liquidation, or within-candle event ordering. Same-bar ambiguity is treated conservatively when mark-price liquidation and traded-price stop/target are both touched. Funding series units/timestamps and API coverage must be checked in each run's output. Minimum lot size can make ₹1,000 and ₹2,500 scenarios infeasible at some leverage levels. This Delta strategy remains a separate EMA/sweep/FVG proxy, not the Guardeer SMC POI strategy. Do not use results for live trading without independent validation, out-of-sample testing and paper trading.

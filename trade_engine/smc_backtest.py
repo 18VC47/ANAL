@@ -109,6 +109,12 @@ def main():
             "actual_entry_rr": report["fill_audit"]["actual_entry_rr"],
             "estimated_cost_R": report["fill_audit"]["estimated_cost_R"],
         },
+        "pd_filtered_fill_audit": {
+            "candidate_signals": report["pd_filtered_fill_audit"]["candidate_signals"],
+            "eligible_entries": report["pd_filtered_fill_audit"]["eligible_entries"],
+            "eligible_high_cost_entries": report["pd_filtered_fill_audit"]["eligible_high_cost_entries"],
+            "rejected_by_reason": report["pd_filtered_fill_audit"]["rejected_by_reason"],
+        },
         "segments": report["segments"],
         "report": str(report_path),
         "trades_csv": str(csv_path),

@@ -233,12 +233,3 @@ def test_premium_discount_is_an_ablation_tag_not_a_signal_gate():
     assert _pd_location_aligned({"premium_discount": "PREMIUM"}, "SHORT")
     assert not _pd_location_aligned({"premium_discount": "PREMIUM"}, "LONG")
     assert not _pd_location_aligned({"premium_discount": "DISCOUNT"}, "SHORT")
-
-
-def test_pd_location_is_reported_as_variant_not_hard_gate_in_entry_metadata():
-    from smc_engine import _pd_location_aligned
-
-    assert _pd_location_aligned({"premium_discount": "DISCOUNT"}, "LONG")
-    assert _pd_location_aligned({"premium_discount": "PREMIUM"}, "SHORT")
-    assert not _pd_location_aligned({"premium_discount": "PREMIUM"}, "LONG")
-    assert not _pd_location_aligned({"premium_discount": "DISCOUNT"}, "SHORT")

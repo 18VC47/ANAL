@@ -1238,12 +1238,30 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
     }
 
 
+def _segment_results(candles, signals, segments, fee_bps, slippage_bps):
+    result = {}
+    for name, (start_index, end_index) in segments.items():
+        trades = _simulate(
+            candles, signals, fee_bps, slippage_bps,
+            start_index=start_index, end_index=end_index,
+        )
+        result[name] = {
+            "start_index": start_index, "end_index": end_index,
+            **_metrics(trades), "trades": trades,
+        }
+    return result
+
+
 def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     validate_candles(candles)
     signals, diagnostics = find_poi_module_signals(candles)
     n = len(candles)
     train_end, val_end = int(n * 0.60), int(n * 0.80)
-    segments = {"research": (0, train_end), "validation": (train_end, val_end), "test": (val_end, n)}
+    segments = {
+        "research": (0, train_end),
+        "validation": (train_end, val_end),
+        "test": (val_end, n),
+    }
 
     module_names = [
         "POI1_IDM_SWEEP", "POI2_FIRST_OB_BEYOND_IDM", "POI3_LAST_OB_BEFORE_CHOCH",
@@ -1254,65 +1272,74 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     for signal in signals:
         by_module.setdefault(signal["poi_module"], []).append(signal)
 
+    # Ablation: compare every module with and without the Premium/Discount location
+    # condition. HTF bias and compatible 4H structure remain mandatory in both.
     strategy_results = {}
     for module, module_signals in sorted(by_module.items()):
-        module_segments = {}
-        for name, (start_index, end_index) in segments.items():
-            trades = _simulate(
-                candles, module_signals, fee_bps, slippage_bps,
-                start_index=start_index, end_index=end_index,
-            )
-            module_segments[name] = {"metrics": _metrics(trades), "trades": trades}
+        pd_signals = [s for s in module_signals if s.get("pd_aligned")]
+        raw_segments = _segment_results(candles, module_signals, segments, fee_bps, slippage_bps)
+        pd_segments = _segment_results(candles, pd_signals, segments, fee_bps, slippage_bps)
         strategy_results[module] = {
             "candidate_signals": len(module_signals),
-            "segments": {
-                name: {"start_index": segments[name][0], "end_index": segments[name][1],
-                       **module_segments[name]["metrics"]}
-                for name in segments
-            },
-            "trades": {name: module_segments[name]["trades"] for name in segments},
+            "pd_aligned_signals": len(pd_signals),
+            "pd_aligned_fraction_pct": round(100 * len(pd_signals) / len(module_signals), 2) if module_signals else 0.0,
+            "segments": raw_segments,
+            "trades": {name: raw_segments[name]["trades"] for name in segments},
             "fill_audit": audit_signal_fills(candles, module_signals, fee_bps, slippage_bps),
+            "pd_aligned": {
+                "candidate_signals": len(pd_signals),
+                "segments": pd_segments,
+                "trades": {name: pd_segments[name]["trades"] for name in segments},
+                "fill_audit": audit_signal_fills(candles, pd_signals, fee_bps, slippage_bps),
+            },
         }
 
-    # A deterministic, one-position portfolio comparator: if multiple modules
-    # signal on the same candle, keep the most specific POI in the declared order.
+    # Fixed one-position signal arbitration. The rule is identical in raw and
+    # PD-filtered variants; no test-segment metric selects the priority.
     priority = [
         "POI1_IDM_SWEEP", "POI4_BOS_CHOCH_SWEEP", "POI2_FIRST_OB_BEYOND_IDM",
         "POI3_LAST_OB_BEFORE_CHOCH", "ADV_RECLAIM_RETEST", "ADV_BREAKER_RETEST",
         "ADV_MITIGATION_RETEST", "ADV_REJECTION_RETEST", "ADV_AOB_RETEST",
     ]
     rank = {name: i for i, name in enumerate(priority)}
-    selected, seen_indices = [], set()
-    for signal in sorted(signals, key=lambda x: (x["signal_index"], rank.get(x["poi_module"], 999))):
-        if signal["signal_index"] in seen_indices:
-            continue
-        selected.append(signal)
-        seen_indices.add(signal["signal_index"])
 
-    combined = {}
-    for name, (start_index, end_index) in segments.items():
-        trades = _simulate(
-            candles, selected, fee_bps, slippage_bps,
-            start_index=start_index, end_index=end_index,
-        )
-        combined[name] = {"metrics": _metrics(trades), "trades": trades}
+    def arbitrate(source):
+        chosen, seen = [], set()
+        for signal in sorted(source, key=lambda x: (x["signal_index"], rank.get(x["poi_module"], 999))):
+            if signal["signal_index"] in seen:
+                continue
+            chosen.append(signal)
+            seen.add(signal["signal_index"])
+        return chosen
 
-    fill_audit = audit_signal_fills(candles, selected, fee_bps, slippage_bps)
+    selected = arbitrate(signals)
+    pd_selected = arbitrate([s for s in signals if s.get("pd_aligned")])
+    combined = _segment_results(candles, selected, segments, fee_bps, slippage_bps)
+    pd_combined = _segment_results(candles, pd_selected, segments, fee_bps, slippage_bps)
+
     fee_sensitivity = {}
+    pd_fee_sensitivity = {}
     for fee in (2.0, 5.0, 10.0):
-        test_trades = _simulate(
+        fee_sensitivity[f"{fee:g}_bps_fee_per_side"] = _metrics(_simulate(
             candles, selected, fee_bps=fee, slippage_bps=slippage_bps,
             start_index=val_end, end_index=n,
-        )
-        fee_sensitivity[f"{fee:g}_bps_fee_per_side"] = _metrics(test_trades)
+        ))
+        pd_fee_sensitivity[f"{fee:g}_bps_fee_per_side"] = _metrics(_simulate(
+            candles, pd_selected, fee_bps=fee, slippage_bps=slippage_bps,
+            start_index=val_end, end_index=n,
+        ))
 
     return {
-        "engine": "guardeer_smc_v2_poi_modules",
+        "engine": "guardeer_smc_v2_1_pd_ablation",
         "symbol": "BTCUSDT", "timeframe": "15m", "candles": n,
         "signals": len(signals), "selected_portfolio_signals": len(selected),
+        "pd_aligned_signals": sum(1 for s in signals if s.get("pd_aligned")),
+        "pd_filtered_portfolio_signals": len(pd_selected),
         "diagnostics": diagnostics,
-        "fill_audit": fill_audit,
+        "fill_audit": audit_signal_fills(candles, selected, fee_bps, slippage_bps),
+        "pd_filtered_fill_audit": audit_signal_fills(candles, pd_selected, fee_bps, slippage_bps),
         "fee_sensitivity_test_segment": fee_sensitivity,
+        "pd_filtered_fee_sensitivity_test_segment": pd_fee_sensitivity,
         "data_start_utc": datetime.fromtimestamp(int(candles[0]["t"]) / 1000, timezone.utc).isoformat(),
         "data_end_utc": datetime.fromtimestamp(int(candles[-1]["close_t"]) / 1000, timezone.utc).isoformat(),
         "fee_bps_per_side": fee_bps, "slippage_bps_per_side": slippage_bps,
@@ -1320,21 +1347,26 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "max_hold_bars": 96, "minimum_rr": 1.5,
         "portfolio_selection_priority": priority,
         "segments": {
-            name: {"start_index": segments[name][0], "end_index": segments[name][1],
-                   **combined[name]["metrics"]}
+            name: {k: v for k, v in combined[name].items() if k != "trades"}
+            for name in segments
+        },
+        "pd_filtered_segments": {
+            name: {k: v for k, v in pd_combined[name].items() if k != "trades"}
             for name in segments
         },
         "trades": {name: combined[name]["trades"] for name in segments},
+        "pd_filtered_trades": {name: pd_combined[name]["trades"] for name in segments},
         "strategies": strategy_results,
         "signal_sample": selected[-150:],
         "limitations": [
             "Guardeer-inspired mechanical approximation; discretionary visual judgement is not fully reproducible from OHLCV.",
-            "Four Lecture 6 POIs are separately detected; each still uses explicit mechanical definitions in SMC_RULEBOOK.md.",
-            "Advanced block candidates are separately evaluated, but Mitigation/Breaker/Reclaim remain mechanical approximations that need full-video visual validation.",
-            "BPR is detected as opposing FVG overlap; volume imbalance and Last Line of Defence are not independent entry triggers in v2.",
+            "Four Lecture 6 POIs and five Lecture 7 advanced block modules are separately evaluated.",
+            "Premium/Discount is reported as an ablation: raw entries retain HTF bias and 4H alignment; a second portfolio requires discount for longs and premium for shorts.",
+            "Mitigation/Breaker/Reclaim are mechanical approximations that need full-video visual validation.",
+            "BPR is detected as opposing FVG overlap; volume imbalance and Last Line of Defence are contextual, not independent entry triggers.",
             "15M execution only; 1M/5M lower-timeframe refinement is not yet compared.",
-            "Data is Binance BTCUSDT spot OHLCV; no Delta futures funding, mark price, leverage or liquidation model.",
-            "Costs are deducted from each trade rather than used as a blanket rejection filter; fee sensitivity is reported separately.",
+            "Binance BTCUSDT spot OHLCV only; no Delta futures funding, mark price, leverage or liquidation model.",
+            "Costs are deducted from each trade and fee sensitivity is reported separately.",
             "Chronological 60/20/20 segments are diagnostics, not proof of a persistent edge.",
         ],
     }

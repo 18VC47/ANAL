@@ -458,6 +458,9 @@ def _period_start(timestamp_ms, timeframe):
 
 def aggregate_periods(candles, timeframe, base_minutes=15):
     """Aggregate complete UTC 4H/D/W/M bars; discard partial periods and gaps."""
+    base_minutes = int(base_minutes)
+    if base_minutes <= 0 or 240 % base_minutes:
+        raise ValueError("base_minutes must divide a 4-hour period exactly")
     width = base_minutes * 60 * 1000
     buckets = {}
     for c in candles:
@@ -483,11 +486,11 @@ def aggregate_periods(candles, timeframe, base_minutes=15):
         b = buckets[key]
         start = datetime.fromtimestamp(key / 1000, timezone.utc)
         if timeframe == "4h":
-            expected, end = 16, key + 4 * 3600 * 1000
+            expected, end = (4 * 60) // base_minutes, key + 4 * 3600 * 1000
         elif timeframe == "1d":
-            expected, end = 96, key + 24 * 3600 * 1000
+            expected, end = (24 * 60) // base_minutes, key + 24 * 3600 * 1000
         elif timeframe == "1w":
-            expected, end = 7 * 96, key + 7 * 24 * 3600 * 1000
+            expected, end = (7 * 24 * 60) // base_minutes, key + 7 * 24 * 3600 * 1000
         else:
             nxt = start.replace(year=start.year + (start.month == 12),
                                 month=1 if start.month == 12 else start.month + 1)
@@ -528,12 +531,16 @@ def _daily_direction(daily, i):
     return _price_path_direction(bar)
 
 
-def build_bias_context(candles):
+def build_bias_context(candles, base_minutes=None):
     """Monthly/Weekly/Daily top-down context; maps only completed HTF bars."""
-    h4 = aggregate_periods(candles, "4h")
-    daily = aggregate_periods(candles, "1d")
-    weekly = aggregate_periods(candles, "1w")
-    monthly = aggregate_periods(candles, "1mo")
+    if base_minutes is None:
+        if len(candles) < 2:
+            raise ValueError("At least two candles are required to infer timeframe")
+        base_minutes = int(round((int(candles[1]["t"]) - int(candles[0]["t"])) / 60000))
+    h4 = aggregate_periods(candles, "4h", base_minutes=base_minutes)
+    daily = aggregate_periods(candles, "1d", base_minutes=base_minutes)
+    weekly = aggregate_periods(candles, "1w", base_minutes=base_minutes)
+    monthly = aggregate_periods(candles, "1mo", base_minutes=base_minutes)
     maps = {name: _mapped(src, candles) for name, src in
             (("h4", h4), ("daily", daily), ("weekly", weekly), ("monthly", monthly))}
     # Compute 4H structure once, not once per execution candle.
@@ -674,6 +681,9 @@ def _metrics(trades):
     losses = [t for t in trades if t["net_r"] <= 0]
     win_sum = sum(t["net_r"] for t in wins)
     loss_sum = abs(sum(t["net_r"] for t in losses))
+    fixed_1000_gross = sum(t["fixed_1000_inr"]["gross_pnl_inr"] for t in trades)
+    fixed_1000_fees = sum(t["fixed_1000_inr"]["fees_slippage_inr"] for t in trades)
+    fixed_1000_net = sum(t["fixed_1000_inr"]["net_pnl_inr"] for t in trades)
     fixed_net = sum(t["fixed_10000_inr"]["net_pnl_inr"] for t in trades)
     risk_model_net = sum(t["risk_100_inr_model"]["net_pnl_inr"] for t in trades)
     equity = peak = 10000.0
@@ -692,11 +702,14 @@ def _metrics(trades):
             "NO_TRADES" if not trades else "NO_LOSSES_IN_SAMPLE"),
         "expectancy_r": round(sum(t["net_r"] for t in trades) / len(trades), 4) if trades else 0.0,
         "total_net_r": round(sum(t["net_r"] for t in trades), 3),
+        "fixed_1000_inr_gross_pnl": round(fixed_1000_gross, 2),
+        "fixed_1000_inr_fees_slippage": round(fixed_1000_fees, 2),
+        "fixed_1000_inr_net_pnl": round(fixed_1000_net, 2),
         "fixed_10000_inr_net_pnl": round(fixed_net, 2),
         "risk_100_inr_model_net_pnl": round(risk_model_net, 2),
         "net_return_pct": round(fixed_net / 10000.0 * 100, 2),
         "max_drawdown_pct": round(max_dd * 100, 2),
-        "return_method": "additive fixed ₹10,000 position notional per trade; no compounding",
+        "return_method": "additive fixed ₹1,000 and ₹10,000 position notionals per trade; no compounding; position notional is not capital-at-risk",
     }
 
 
@@ -792,41 +805,69 @@ def _market_sweep_signal(candles, structure, bias, index, side, stop_extreme,
 def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
                                setup, start_index=None, max_wait=32,
                                stop_extreme=None, min_rr=1.5, confluences=None):
-    """Find first post-creation midpoint retest with directional close confirmation."""
-    start = max(zone["created_index"] + 1, start_index or 0)
+    """Find the first fresh POI touch with a directional rejection close.
+
+    A zone is not reusable after it has already been touched or invalidated.
+    Entry remains the next bar open because the rejection is only knowable at
+    the confirming candle's close.
+    """
+    created = int(zone["created_index"])
+    start = max(created + 1, start_index or 0)
     end = min(len(candles) - 1, start + max_wait)
     entry = float(zone["mid"])
+    zone_low, zone_high = float(zone["low"]), float(zone["high"])
+
+    # If a POI was interacted with before its permitted retest window (for
+    # example, before an IDM failure confirmed POI2), it is already consumed.
+    for k in range(created + 1, start):
+        prior = candles[k]
+        close = _v(prior, "c")
+        invalid = close < zone_low if side == "LONG" else close > zone_high
+        if invalid:
+            return None
+        touched_before = _v(prior, "l") <= zone_high and _v(prior, "h") >= zone_low
+        if touched_before:
+            return None
+
     for i in range(start, end + 1):
         ctx = bias["contexts"][i]
-        if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
-            continue
-        if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
-            continue
         bar = candles[i]
-        touched = _v(bar, "l") <= entry <= _v(bar, "h")
-        rejection = (_v(bar, "c") > entry and _v(bar, "c") > _v(bar, "o")) if side == "LONG" else (
-            _v(bar, "c") < entry and _v(bar, "c") < _v(bar, "o"))
-        if not touched or not rejection:
+        close = _v(bar, "c")
+        invalid = close < zone_low if side == "LONG" else close > zone_high
+        if invalid:
+            return None
+        touched = _v(bar, "l") <= zone_high and _v(bar, "h") >= zone_low
+        if not touched:
             continue
+        rejection = (close > entry and close > _v(bar, "o")) if side == "LONG" else (
+            close < entry and close < _v(bar, "o"))
+        # Use only the first touch. A later revisit after a failed first test
+        # must not be cherry-picked as a fresh POI reaction.
+        if not rejection:
+            return None
+        if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
+            return None
+        if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
+            return None
         atr = atr_series(candles[max(0, i - 30):i + 1])[-1]
         if atr is None or atr <= 0:
-            continue
+            return None
         buffer = 0.10 * atr
         if side == "LONG":
-            stop = min(zone["low"], stop_extreme) - buffer if stop_extreme is not None else zone["low"] - buffer
+            stop = min(zone_low, stop_extreme) - buffer if stop_extreme is not None else zone_low - buffer
         else:
-            stop = max(zone["high"], stop_extreme) + buffer if stop_extreme is not None else zone["high"] + buffer
+            stop = max(zone_high, stop_extreme) + buffer if stop_extreme is not None else zone_high + buffer
         target = _nearest_liquidity_target(candles, structure, ctx, i, side, entry)
         risk = entry - stop if side == "LONG" else stop - entry
         reward = target - entry if side == "LONG" and target is not None else (
             entry - target if side == "SHORT" and target is not None else 0)
         if target is None or risk <= 0 or reward / risk < min_rr:
-            continue
+            return None
         return {
             "signal_index": i, "side": side, "entry_mode": "NEXT_OPEN_AFTER_REJECTION",
             "entry_reference": entry, "stop": stop, "target": target,
-            "confirmation_close": _v(bar, "c"),
-            "planned_rr": round(reward / risk, 3), "zone": [zone["low"], zone["high"]],
+            "confirmation_close": close,
+            "planned_rr": round(reward / risk, 3), "zone": [zone_low, zone_high],
             "poi_module": module, "setup": setup,
             "liquidity_source": zone.get("liquidity_source", "POI_RETEST"),
             "liquidity_level": zone.get("liquidity_level"),
@@ -834,7 +875,7 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
             "premium_discount": ctx.get("premium_discount"),
             "pd_aligned": _pd_location_aligned(ctx, side),
             "confluences": confluences or [],
-            "zone_created_index": zone["created_index"],
+            "zone_created_index": created,
             "zone_source_index": zone.get("source_index"),
         }
     return None
@@ -1252,7 +1293,7 @@ def find_smc_signals(candles, min_rr=1.5, max_wait=24, retest_wait=32):
 
 
 def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
-              start_index=0, end_index=None):
+              start_index=0, end_index=None, min_rr=1.5):
     by_index = {}
     for signal in sorted(signals, key=lambda x: -float(x.get("planned_rr", 0))):
         by_index.setdefault(signal["signal_index"], signal)
@@ -1279,7 +1320,7 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         reward = target - entry if side == "LONG" else entry - target
         # Costs are deducted from realised R; do not reject a setup merely because
         # its estimated costs exceed an arbitrary fraction of initial risk.
-        if risk <= 0 or reward <= 0 or reward / risk < 1.5:
+        if risk <= 0 or reward <= 0 or reward / risk < min_rr:
             i += 1
             continue
         exit_i = min(entry_i + max_hold, end_index - 1)
@@ -1313,6 +1354,12 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
             "exit": round(exit_price, 2), "outcome": outcome,
             "gross_r": round(gross_r, 4), "net_r": round(net_r, 4),
             "net_return_pct": round(net_pct, 5), "entry_rr": round(reward / risk, 3),
+            "fixed_1000_inr": {
+                "position_notional_inr": 1000.0,
+                "gross_pnl_inr": round(1000.0 * gross_return, 2),
+                "fees_slippage_inr": round(1000.0 * cost_rate, 2),
+                "net_pnl_inr": round(1000.0 * (gross_return - cost_rate), 2),
+            },
             "fixed_10000_inr": {
                 "position_notional_inr": notional,
                 "gross_pnl_inr": round(notional * gross_return, 2),

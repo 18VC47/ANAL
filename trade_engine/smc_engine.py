@@ -8,7 +8,7 @@ Causality:
 """
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from math import isfinite
@@ -1176,6 +1176,14 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
 
     # POI 2: IDM is body-close invalidated; use the first valid OB beyond it.
     sorted_obs = sorted(obs, key=lambda x: x["created_index"])
+    obs_by_side = {
+        side: [ob for ob in sorted_obs if ob["side"] == side]
+        for side in ("LONG", "SHORT")
+    }
+    obs_created_by_side = {
+        side: [int(ob["created_index"]) for ob in blocks]
+        for side, blocks in obs_by_side.items()
+    }
     for idm in idm_events:
         side, level = idm["side"], idm["level"]
         failed_at = None
@@ -1200,28 +1208,29 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                     return False
             return True
 
+        side_blocks = obs_by_side[side]
+        side_created = obs_created_by_side[side]
+        start_pos = bisect_left(side_created, int(idm["index"]))
+        failure_pos = bisect_right(side_created, int(failed_at))
         available_blocks = []
-        for ob in sorted_obs:
-            if ob["created_index"] < idm["index"] or ob["side"] != side:
-                continue
+        # Only inspect blocks created between IDM formation and its failure;
+        # this bounded slice is the only period in which they can be fresh POIs.
+        for ob in side_blocks[start_pos:failure_pos]:
             beyond = ob["high"] < level if side == "LONG" else ob["low"] > level
-            if not beyond:
-                continue
-            # A block may have formed during the move through IDM. It is valid
-            # only if its zone was not already mitigated or invalidated before
-            # the IDM failure became confirmed.
-            if ob["created_index"] <= failed_at and fresh_at_failure(ob):
+            if beyond and fresh_at_failure(ob):
                 available_blocks.append(ob)
 
-        if not available_blocks:
-            # If there was no fresh pre-existing POI, wait for the first new
-            # block beyond IDM that forms after the invalidation close.
-            available_blocks = [
-                ob for ob in sorted_obs
-                if ob["created_index"] > failed_at and ob["side"] == side
-                and (ob["high"] < level if side == "LONG" else ob["low"] > level)
-            ]
-        first_block = min(available_blocks, key=lambda x: x["created_index"]) if available_blocks else None
+        if available_blocks:
+            first_block = available_blocks[0]
+        else:
+            # If there was no fresh block by the failure close, wait for the
+            # first new block beyond IDM, in chronological order.
+            first_block = None
+            for ob in side_blocks[failure_pos:]:
+                beyond = ob["high"] < level if side == "LONG" else ob["low"] > level
+                if beyond:
+                    first_block = ob
+                    break
         if first_block:
             stage_counts["poi2_first_blocks"] += 1
             block = {**first_block, "liquidity_source": "IDM_INVALIDATION",

@@ -80,6 +80,7 @@ jobs:
           from pathlib import Path
 
           root = Path("reports")
+          root.mkdir(parents=True, exist_ok=True)
           comparison = {
               "note": (
                   "Binance BTCUSDT spot POI strategies and Delta BTCUSD perpetual are "

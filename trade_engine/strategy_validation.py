@@ -51,10 +51,11 @@ def select_training_threshold(threshold_stats):
     """Select only from train metrics; never inspect validation/test outcomes."""
     eligible = []
     for threshold, stats in threshold_stats.items():
+        threshold_value = float(threshold)
         pf = stats.get("profit_factor")
         if (stats["trades"] >= 30 and pf is not None and pf > 1.0
                 and stats["expectancy_r"] > 0):
-            eligible.append((stats["expectancy_r"], pf, -threshold, threshold))
+            eligible.append((stats["expectancy_r"], pf, -threshold_value, threshold_value))
     if eligible:
         best = max(eligible)
         return best[3], "TRAIN_EDGE_GATE_PASSED"

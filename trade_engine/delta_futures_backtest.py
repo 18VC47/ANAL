@@ -174,8 +174,12 @@ def funding_cost(funding, entry_t, exit_t, side, notional_usd):
     return total, count
 
 def signal_at(i, m5, m15, h1, h4, d1):
-    t=m5[i]["t"]
-    a,b,c,d=(latest(m15,t),latest(h1,t),latest(h4,t),latest(d1,t))
+    # The current 5m candle is known only at its close (open timestamp + 300s).
+    decision_t = m5[i]["t"] + 300
+    a = latest(m15, decision_t, 900)
+    b = latest(h1, decision_t, 3600)
+    c = latest(h4, decision_t, 14400)
+    d = latest(d1, decision_t, 86400)
     if min(a,b,c,d)<2: return None
     x,y,z,w=m15[a],h1[b],h4[c],d1[d]
     if any(q.get("atr") is None or q.get("e50") is None for q in (x,y,z,w)): return None
@@ -213,7 +217,8 @@ def simulate_trades(m5,m15,h1,h4,d1,mark,funding):
         if not sig: continue
         side,x,_,_,_=sig
         entry_i=i+1; entry=m5[entry_i]["o"]; entry_t=m5[entry_i]["t"]
-        sw=m15[max(0,latest(m15,m5[i]["t"])-5):latest(m15,m5[i]["t"])+1]
+        completed_m15 = latest(m15, m5[i]["t"] + 300, 900)
+        sw=m15[max(0,completed_m15-5):completed_m15+1]
         if not sw: continue
         stop=(min(q["l"] for q in sw)-0.10*x["atr"]) if side=="LONG" else (max(q["h"] for q in sw)+0.10*x["atr"])
         risk=entry-stop if side=="LONG" else stop-entry

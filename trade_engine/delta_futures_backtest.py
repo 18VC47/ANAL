@@ -368,7 +368,7 @@ def main():
     with open("delta_btc_futures_backtest.json","w") as f: json.dump(out,f,indent=2)
     with open("delta_btc_futures_trades.csv","w") as f:
         import csv
-        fields=["capital_key","side","entry_time_utc","exit_time_utc","entry","stop","target","exit","exit_reason","leverage","margin_inr","notional_inr","gross_pnl_inr","fees_slippage_inr","funding_inr","net_pnl_inr","equity_after_inr","liquidation_price_proxy"]
+        fields=["capital_key","side","entry_time_utc","exit_time_utc","entry","stop","target","exit","exit_reason","quantity_btc","leverage","margin_inr","notional_inr","gross_pnl_inr","fees_slippage_inr","funding_inr","liquidation_adjustment_inr","net_pnl_inr","equity_after_inr","liquidation_price_proxy"]
         w=csv.DictWriter(f,fieldnames=fields); w.writeheader()
         for key,res in results.items():
             for row in res["trade_details"]: w.writerow({"capital_key":key,**row})

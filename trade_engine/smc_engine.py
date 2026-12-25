@@ -711,6 +711,8 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
     cost_rate = 2 * (fee_bps + slippage_bps) / 10000
     counts = defaultdict(int)
     rows = []
+    cost_r_values = []
+    actual_rr_values = []
     for s in signals:
         i = int(s["signal_index"])
         if s.get("entry_mode") == "LIMIT_POI_MID":
@@ -736,6 +738,8 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
             else:
                 actual_rr = reward / risk
                 cost_r = cost_rate * entry / risk
+                actual_rr_values.append(actual_rr)
+                cost_r_values.append(cost_r)
                 if actual_rr < 1.5:
                     reason = "actual_entry_rr_below_1_5"
                 elif cost_r > 0.25:
@@ -754,8 +758,18 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
         })
     return {
         "candidate_signals": len(signals),
-        "eligible_next_open_fills": counts.get("eligible", 0),
+        "eligible_entries": counts.get("eligible", 0),
         "rejected_by_reason": dict(counts),
+        "actual_entry_rr": {
+            "min": round(min(actual_rr_values), 3) if actual_rr_values else None,
+            "median": round(sorted(actual_rr_values)[len(actual_rr_values)//2], 3) if actual_rr_values else None,
+            "max": round(max(actual_rr_values), 3) if actual_rr_values else None,
+        },
+        "estimated_cost_R": {
+            "min": round(min(cost_r_values), 3) if cost_r_values else None,
+            "median": round(sorted(cost_r_values)[len(cost_r_values)//2], 3) if cost_r_values else None,
+            "max": round(max(cost_r_values), 3) if cost_r_values else None,
+        },
         "details": rows,
     }
 

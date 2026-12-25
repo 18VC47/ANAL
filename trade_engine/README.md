@@ -52,7 +52,7 @@ V1 core setup:
 - Confirmed three-candle STH/STL pivots, nested ITH/ITL candidates, body-close BOS/CHoCH and first post-break IDM candidates.
 - External/internal liquidity sweep candidate, then same-direction CHoCH.
 - Three-candle FVG and displacement-origin OB/AOB candidate; core entry requires OB/FVG overlap and a later retest.
-- Next-15M-open execution, conservative stop-first handling, fees/slippage and INR P&L examples.
+- Resting POI-midpoint limit-entry assumption on the retest candle, conservative stop-first handling, fees/slippage and INR P&L examples.
 
 Run the research backtest from \`trade_engine/\`:
 

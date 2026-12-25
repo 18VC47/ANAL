@@ -51,8 +51,10 @@ def main():
         "signals": report["signals"],
         "fill_audit": {
             "candidate_signals": report["fill_audit"]["candidate_signals"],
-            "eligible_next_open_fills": report["fill_audit"]["eligible_next_open_fills"],
+            "eligible_entries": report["fill_audit"]["eligible_entries"],
             "rejected_by_reason": report["fill_audit"]["rejected_by_reason"],
+            "actual_entry_rr": report["fill_audit"]["actual_entry_rr"],
+            "estimated_cost_R": report["fill_audit"]["estimated_cost_R"],
         },
         "segments": report["segments"],
         "report": str(report_path),

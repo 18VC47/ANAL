@@ -193,9 +193,10 @@ def test_fill_audit_explains_rr_and_cost_rejections():
     ]
     audit = audit_signal_fills(candles, signals, fee_bps=5, slippage_bps=2)
     assert audit["candidate_signals"] == 2
-    assert audit["eligible_next_open_fills"] == 0
+    assert audit["eligible_entries"] == 0
     assert audit["rejected_by_reason"]["actual_entry_rr_below_1_5"] == 1
     assert audit["rejected_by_reason"]["round_trip_costs_above_0_25R"] == 1
+    assert audit["estimated_cost_R"]["min"] is not None
 
 
 def test_poi_midpoint_limit_entry_uses_retest_bar_and_stop_first():

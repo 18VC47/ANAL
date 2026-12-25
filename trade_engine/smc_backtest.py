@@ -35,23 +35,51 @@ def main():
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     trades = [trade for segment in report["trades"].values() for trade in segment]
+    strategy_trades = [
+        trade
+        for module_data in report["strategies"].values()
+        for segment_trades in module_data["trades"].values()
+        for trade in segment_trades
+    ]
     fields = [
-        "side", "setup", "poi_module", "liquidity_source", "bias",
-        "entry_time", "exit_time", "entry", "stop", "target", "exit",
-        "outcome", "gross_r", "net_r", "entry_rr", "net_return_pct",
+        "side", "setup", "poi_module", "block_type", "confluences",
+        "liquidity_source", "bias", "entry_mode", "entry_time", "exit_time",
+        "entry", "stop", "target", "exit", "outcome", "gross_r", "net_r",
+        "entry_rr", "net_return_pct",
     ]
     with csv_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(trades)
 
+    strategy_csv_path = out_dir / "smc_strategy_trades.csv"
+    with strategy_csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(strategy_trades)
+
     print("SMC_BACKTEST_SUMMARY=" + json.dumps({
         "engine": report["engine"],
         "candles": report["candles"],
         "signals": report["signals"],
+        "selected_portfolio_signals": report["selected_portfolio_signals"],
+        "diagnostics": report["diagnostics"],
+        "strategy_summary": {
+            module: {
+                "candidate_signals": data["candidate_signals"],
+                "research": data["segments"]["research"],
+                "validation": data["segments"]["validation"],
+                "test": data["segments"]["test"],
+                "eligible_fills": data["fill_audit"]["eligible_entries"],
+                "high_cost_fills": data["fill_audit"]["eligible_high_cost_entries"],
+            }
+            for module, data in report["strategies"].items()
+        },
+        "fee_sensitivity_test_segment": report["fee_sensitivity_test_segment"],
         "fill_audit": {
             "candidate_signals": report["fill_audit"]["candidate_signals"],
             "eligible_entries": report["fill_audit"]["eligible_entries"],
+            "eligible_high_cost_entries": report["fill_audit"]["eligible_high_cost_entries"],
             "rejected_by_reason": report["fill_audit"]["rejected_by_reason"],
             "actual_entry_rr": report["fill_audit"]["actual_entry_rr"],
             "estimated_cost_R": report["fill_audit"]["estimated_cost_R"],
@@ -59,6 +87,7 @@ def main():
         "segments": report["segments"],
         "report": str(report_path),
         "trades_csv": str(csv_path),
+        "strategy_trades_csv": str(strategy_csv_path),
     }))
 
 

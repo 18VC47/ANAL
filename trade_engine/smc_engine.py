@@ -99,6 +99,40 @@ def _trend_from_swings(highs, lows):
     return "NEUTRAL"
 
 
+def _classify_structure_break(trend, close, latest_high=None, latest_low=None,
+                                protected_high=None, protected_low=None):
+    """Classify breaks with protected ITH/ITL references for CHoCH."""
+    if trend == "BULLISH":
+        if protected_low and close < protected_low["price"]:
+            return {"kind": "CHOCH_DOWN", "side": "SHORT",
+                    "level": protected_low["price"], "swing_index": protected_low["index"],
+                    "reference_kind": "ITL", "protected": True}
+        if latest_high and close > latest_high["price"]:
+            return {"kind": "BOS_UP", "side": "LONG",
+                    "level": latest_high["price"], "swing_index": latest_high["index"],
+                    "reference_kind": "STH", "protected": False}
+    elif trend == "BEARISH":
+        if protected_high and close > protected_high["price"]:
+            return {"kind": "CHOCH_UP", "side": "LONG",
+                    "level": protected_high["price"], "swing_index": protected_high["index"],
+                    "reference_kind": "ITH", "protected": True}
+        if latest_low and close < latest_low["price"]:
+            return {"kind": "BOS_DOWN", "side": "SHORT",
+                    "level": latest_low["price"], "swing_index": latest_low["index"],
+                    "reference_kind": "STL", "protected": False}
+    else:
+        # Bootstrap BOS labels while the intermediate hierarchy is forming.
+        if latest_high and close > latest_high["price"]:
+            return {"kind": "BOS_UP", "side": "LONG",
+                    "level": latest_high["price"], "swing_index": latest_high["index"],
+                    "reference_kind": "STH", "protected": False}
+        if latest_low and close < latest_low["price"]:
+            return {"kind": "BOS_DOWN", "side": "SHORT",
+                    "level": latest_low["price"], "swing_index": latest_low["index"],
+                    "reference_kind": "STL", "protected": False}
+    return None
+
+
 def map_structure(candles):
     """Causal structure events plus first confirmed counter-swing IDM candidates."""
     highs, lows = confirmed_swings(candles)
@@ -112,7 +146,7 @@ def map_structure(candles):
 
     active_highs, active_lows = [], []
     events, events_at, snapshots = [], defaultdict(list), []
-    used_highs, used_lows = set(), set()
+    used_levels = set()
     latest_ith = latest_itl = None
     awaiting_idm = None
     last_break_direction = None
@@ -125,23 +159,27 @@ def map_structure(candles):
         trend = _trend_from_swings(active_highs, active_lows)
         close = _v(bar, "c")
 
-        if active_highs:
-            p = active_highs[-1]
-            if close > p["price"] and p["index"] not in used_highs:
-                kind = "CHOCH_UP" if trend == "BEARISH" else "BOS_UP"
-                event = {"kind": kind, "index": i, "level": p["price"],
-                         "swing_index": p["index"], "side": "LONG"}
-                events.append(event); events_at[i].append(event); used_highs.add(p["index"])
-                awaiting_idm, last_break_direction = "LOW", "LONG"
-
-        if active_lows:
-            p = active_lows[-1]
-            if close < p["price"] and p["index"] not in used_lows:
-                kind = "CHOCH_DOWN" if trend == "BULLISH" else "BOS_DOWN"
-                event = {"kind": kind, "index": i, "level": p["price"],
-                         "swing_index": p["index"], "side": "SHORT"}
-                events.append(event); events_at[i].append(event); used_lows.add(p["index"])
-                awaiting_idm, last_break_direction = "HIGH", "SHORT"
+        candidate = _classify_structure_break(
+            trend, close,
+            latest_high=active_highs[-1] if active_highs else None,
+            latest_low=active_lows[-1] if active_lows else None,
+            protected_high=latest_ith,
+            protected_low=latest_itl,
+        )
+        if candidate:
+            event_key = (candidate["kind"], candidate["swing_index"])
+            if event_key not in used_levels:
+                event = {
+                    "kind": candidate["kind"], "index": i, "level": candidate["level"],
+                    "swing_index": candidate["swing_index"], "side": candidate["side"],
+                    "reference_kind": candidate["reference_kind"],
+                    "protected": candidate["protected"],
+                }
+                events.append(event)
+                events_at[i].append(event)
+                used_levels.add(event_key)
+                awaiting_idm = "LOW" if candidate["side"] == "LONG" else "HIGH"
+                last_break_direction = candidate["side"]
 
         if awaiting_idm == "LOW" and low_at.get(i):
             p = low_at[i][-1]
@@ -244,29 +282,6 @@ def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
             "created_index": i, "source_index": j, "structure_event": event["kind"],
             "fvg_confluence": bool(related), "fvg_zones": related,
         })
-    return zones
-
-
-def detect_rejection_blocks(candles, structure=None, wick_body_ratio=1.5):
-    """Candidate wick POIs with a confirmed 3-candle pivot and 50% wick level."""
-    structure = structure or map_structure(candles)
-    atr = atr_series(candles)
-    zones = []
-    for p in structure["short_highs"] + structure["short_lows"]:
-        i, c = p["index"], candles[p["index"]]
-        body = max(abs(_v(c, "c") - _v(c, "o")), 1e-12)
-        upper = _v(c, "h") - max(_v(c, "o"), _v(c, "c"))
-        lower = min(_v(c, "o"), _v(c, "c")) - _v(c, "l")
-        if p["kind"] == "STH" and upper >= wick_body_ratio * body and (atr[i] is None or upper >= 0.15 * atr[i]):
-            lo = max(_v(c, "o"), _v(c, "c"))
-            zones.append({"kind": "REJECTION", "side": "SHORT", "low": lo, "high": _v(c, "h"),
-                          "mid": (lo + _v(c, "h")) / 2, "created_index": p["confirm_index"],
-                          "source_index": i, "wick_ratio": upper / body})
-        if p["kind"] == "STL" and lower >= wick_body_ratio * body and (atr[i] is None or lower >= 0.15 * atr[i]):
-            hi = min(_v(c, "o"), _v(c, "c"))
-            zones.append({"kind": "REJECTION", "side": "LONG", "low": _v(c, "l"), "high": hi,
-                          "mid": (_v(c, "l") + hi) / 2, "created_index": p["confirm_index"],
-                          "source_index": i, "wick_ratio": lower / body})
     return zones
 
 
@@ -591,24 +606,34 @@ def detect_liquidity_sweeps(candles, structure, bias_context):
 
 
 def _metrics(trades):
+    """Report additive fixed-notional P&L; do not compound per-trade notional returns."""
     wins = [t for t in trades if t["net_r"] > 0]
     losses = [t for t in trades if t["net_r"] <= 0]
-    win_sum, loss_sum = sum(t["net_r"] for t in wins), abs(sum(t["net_r"] for t in losses))
-    equity = peak = 1.0
+    win_sum = sum(t["net_r"] for t in wins)
+    loss_sum = abs(sum(t["net_r"] for t in losses))
+    fixed_net = sum(t["fixed_10000_inr"]["net_pnl_inr"] for t in trades)
+    risk_model_net = sum(t["risk_100_inr_model"]["net_pnl_inr"] for t in trades)
+    equity = peak = 10000.0
     max_dd = 0.0
-    for t in trades:
-        equity *= max(0.0, 1 + t["net_return_pct"] / 100)
+    for trade in trades:
+        equity += trade["fixed_10000_inr"]["net_pnl_inr"]
         peak = max(peak, equity)
-        if peak:
+        if peak > 0:
             max_dd = max(max_dd, (peak - equity) / peak)
+    pf = round(win_sum / loss_sum, 3) if loss_sum > 0 else None
     return {
         "trades": len(trades), "wins": len(wins), "losses": len(losses),
         "win_rate_pct": round(100 * len(wins) / len(trades), 2) if trades else 0.0,
-        "profit_factor": round(win_sum / loss_sum, 3) if loss_sum else (99.0 if wins else None),
+        "profit_factor": pf,
+        "profit_factor_status": "DEFINED" if loss_sum > 0 else (
+            "NO_TRADES" if not trades else "NO_LOSSES_IN_SAMPLE"),
         "expectancy_r": round(sum(t["net_r"] for t in trades) / len(trades), 4) if trades else 0.0,
         "total_net_r": round(sum(t["net_r"] for t in trades), 3),
-        "net_return_pct": round((equity - 1) * 100, 2),
+        "fixed_10000_inr_net_pnl": round(fixed_net, 2),
+        "risk_100_inr_model_net_pnl": round(risk_model_net, 2),
+        "net_return_pct": round(fixed_net / 10000.0 * 100, 2),
         "max_drawdown_pct": round(max_dd * 100, 2),
+        "return_method": "additive fixed ₹10,000 position notional per trade; no compounding",
     }
 
 
@@ -641,9 +666,12 @@ def _pd_location_aligned(context, side):
     return location == ("DISCOUNT" if side == "LONG" else "PREMIUM")
 
 
-def _zone_confluences(zone, bprs, existing=None):
+def _zone_confluences(zone, bprs, existing=None, available_at=None):
+    """Return only confluences knowable by the supplied bar index."""
     tags = list(existing or [])
     for bpr in bprs:
+        if available_at is not None and bpr["created_index"] > available_at:
+            continue
         if _overlap(zone, bpr):
             tags.append("BPR")
             break
@@ -732,8 +760,9 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         if target is None or risk <= 0 or reward / risk < min_rr:
             continue
         return {
-            "signal_index": i, "side": side, "entry_mode": "LIMIT_POI_MID",
-            "entry_reference": entry, "entry_limit": entry, "stop": stop, "target": target,
+            "signal_index": i, "side": side, "entry_mode": "NEXT_OPEN_AFTER_REJECTION",
+            "entry_reference": entry, "stop": stop, "target": target,
+            "confirmation_close": _v(bar, "c"),
             "planned_rr": round(reward / risk, 3), "zone": [zone["low"], zone["high"]],
             "poi_module": module, "setup": setup,
             "liquidity_source": zone.get("liquidity_source", "POI_RETEST"),
@@ -860,6 +889,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                 confluences=_zone_confluences(
                     first_block, bprs,
                     ["AOB_WITHOUT_FVG"] if first_block["kind"] == "AOB" else ["OB_FVG"],
+                    available_at=first_block["created_index"],
                 ),
             )
             add(signal)
@@ -886,6 +916,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             confluences=_zone_confluences(
                 block, bprs,
                 ["OB_FVG"] if block["fvg_confluence"] else ["AOB_WITHOUT_FVG"],
+                available_at=event["index"],
             ),
         )
         add(signal)
@@ -916,7 +947,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             add(_first_limit_retest_signal(
                 candles, structure, bias, ob, ob["side"], "ADV_AOB_RETEST",
                 "ADVANCED_OB_NO_FVG", ob["created_index"], retest_wait,
-                min_rr=min_rr, confluences=_zone_confluences(ob, bprs, ["MEAN_THRESHOLD"]),
+                min_rr=min_rr, confluences=_zone_confluences(ob, bprs, ["MEAN_THRESHOLD"], available_at=ob["created_index"]),
             ))
 
     mitigation = detect_mitigation_candidates(candles, structure, obs)
@@ -1075,7 +1106,8 @@ def find_smc_signals(candles, min_rr=1.5, max_wait=24, retest_wait=32):
                     poi = "INTERNAL_LIQUIDITY_SWEEP_POI"
                 signals.append({
                     "signal_index": i, "side": side, "entry_reference": entry_limit,
-                    "entry_mode": "LIMIT_POI_MID", "entry_limit": entry_limit,
+                    "entry_mode": "NEXT_OPEN_AFTER_REJECTION",
+                    "confirmation_close": _v(bar, "c"),
                     "stop": stop, "target": target, "planned_rr": round(rr, 3),
                     "zone": [a["zone_low"], a["zone_high"]], "poi_module": poi,
                     "setup": "HTF_BIAS_SWEEP_CHOCH_OB_FVG_RETEST",
@@ -1343,7 +1375,7 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "data_start_utc": datetime.fromtimestamp(int(candles[0]["t"]) / 1000, timezone.utc).isoformat(),
         "data_end_utc": datetime.fromtimestamp(int(candles[-1]["close_t"]) / 1000, timezone.utc).isoformat(),
         "fee_bps_per_side": fee_bps, "slippage_bps_per_side": slippage_bps,
-        "entry": "POI midpoint limit is active after zone creation and fills only on a later retest; sweep POIs execute next 15M open; stop-first same-bar handling.",
+        "entry": "POI retest/rejection is confirmed at candle close and executes at the next 15M open; no retrospective midpoint fill. Sweep POIs also execute next 15M open; stop-first same-bar handling.",
         "max_hold_bars": 96, "minimum_rr": 1.5,
         "portfolio_selection_priority": priority,
         "segments": {

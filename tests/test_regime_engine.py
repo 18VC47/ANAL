@@ -90,7 +90,7 @@ def test_dual_regime_optimizer_uses_train_validation_and_untouched_test():
     candles = make_15m_candles(10000)
     report = run_regime_backtest(candles)
     assert report["status"] == "complete"
-    assert report["engine"] == "dual_regime_v2_optimised"
+    assert report["engine"] == "dual_regime_v3_train_validate_test"
     assert report["execution_timeframe"] == "15m"
     assert set(report) >= {"training", "validation", "test", "selected_params", "optimisation"}
     assert report["segments"]["training"]["candles"] > 0

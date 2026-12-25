@@ -25,7 +25,7 @@ def test_trade_email_has_complete_plan():
         assert phrase in body
     assert "$105.00" in body
     assert "Untouched final test" in body
-    html_body = msg.get_body(subtype="html").get_content()
+    html_body = msg.get_body(preferencelist=("html",)).get_content()
     assert "Untouched final test" in html_body
 
 

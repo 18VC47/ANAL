@@ -5,9 +5,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
-    _pd_location_aligned, _price_path_direction, _simulate, aggregate_periods,
-    audit_signal_fills, build_bias_context,
-    confirmed_swings, detect_fvgs, detect_liquidity_sweeps,
+    _classify_structure_break, _metrics, _pd_location_aligned, _price_path_direction,
+    _simulate, _zone_confluences, aggregate_periods, audit_signal_fills,
+    build_bias_context, confirmed_swings, detect_fvgs, detect_liquidity_sweeps,
     intermediate_swings, map_structure, run_backtest, validate_candles,
 )
 
@@ -208,23 +208,24 @@ def test_fill_audit_explains_rr_and_cost_rejections():
     assert audit["estimated_cost_R"]["min"] is not None
 
 
-def test_poi_midpoint_limit_entry_uses_retest_bar_and_stop_first():
+def test_rejection_confirmation_executes_next_bar_not_retrospective_midpoint():
     candles = [
-        bar(0, 100, 101, 99.5, 100.7),
-        bar(1, 100.7, 103, 100.2, 102.5),
-        bar(2, 102.5, 103, 102, 102.7),
+        bar(0, 100, 101, 99.5, 100.7),  # retest/rejection known only at this close
+        bar(1, 100, 102.8, 99.8, 102.5),  # next-bar open entry
+        bar(2, 102.5, 104, 102, 103.5),
     ]
     signals = [{
-        "signal_index": 0, "side": "LONG", "entry_mode": "LIMIT_POI_MID",
-        "entry_limit": 100, "stop": 99, "target": 102,
+        "signal_index": 0, "side": "LONG", "entry_mode": "NEXT_OPEN_AFTER_REJECTION",
+        "entry_reference": 100, "confirmation_close": 100.7,
+        "stop": 99, "target": 103,
         "setup": "TEST", "poi_module": "TEST_POI",
         "liquidity_source": "PDL", "bias": "BULLISH",
     }]
     trades = _simulate(candles, signals, fee_bps=5, slippage_bps=2, max_hold=3)
     assert len(trades) == 1
-    assert trades[0]["entry_mode"] == "LIMIT_POI_MID"
+    assert trades[0]["entry_mode"] == "NEXT_OPEN_AFTER_REJECTION"
     assert trades[0]["entry"] == 100
-    assert trades[0]["entry_time"] == candles[0]["t"]
+    assert trades[0]["entry_time"] == candles[1]["t"]
     assert trades[0]["outcome"] == "WIN"
 
 
@@ -233,3 +234,59 @@ def test_premium_discount_is_an_ablation_tag_not_a_signal_gate():
     assert _pd_location_aligned({"premium_discount": "PREMIUM"}, "SHORT")
     assert not _pd_location_aligned({"premium_discount": "PREMIUM"}, "LONG")
     assert not _pd_location_aligned({"premium_discount": "DISCOUNT"}, "SHORT")
+
+def test_choch_requires_protected_intermediate_swing_not_minor_internal_pivot():
+    high = {"kind": "STH", "index": 12, "price": 110}
+    low = {"kind": "STL", "index": 14, "price": 96}
+    protected_low = {"kind": "ITL", "index": 8, "price": 94}
+    assert _classify_structure_break(
+        "BULLISH", 95, latest_high=high, latest_low=low,
+        protected_low=protected_low,
+    ) is None
+    event = _classify_structure_break(
+        "BULLISH", 93, latest_high=high, latest_low=low,
+        protected_low=protected_low,
+    )
+    assert event["kind"] == "CHOCH_DOWN"
+    assert event["reference_kind"] == "ITL"
+    assert event["protected"] is True
+
+
+def test_bearish_choch_requires_protected_ith_body_close():
+    protected_high = {"kind": "ITH", "index": 5, "price": 106}
+    local_high = {"kind": "STH", "index": 9, "price": 104}
+    assert _classify_structure_break(
+        "BEARISH", 105, latest_high=local_high,
+        protected_high=protected_high,
+    ) is None
+    event = _classify_structure_break(
+        "BEARISH", 107, latest_high=local_high,
+        protected_high=protected_high,
+    )
+    assert event["kind"] == "CHOCH_UP"
+    assert event["reference_kind"] == "ITH"
+
+
+def test_metrics_do_not_compound_fixed_notional_and_no_loss_pf_is_undefined():
+    trades = [
+        {"net_r": 1.0, "fixed_10000_inr": {"net_pnl_inr": 50.0},
+         "risk_100_inr_model": {"net_pnl_inr": 5.0}},
+        {"net_r": 0.5, "fixed_10000_inr": {"net_pnl_inr": 50.0},
+         "risk_100_inr_model": {"net_pnl_inr": 4.0}},
+    ]
+    metrics = _metrics(trades)
+    assert metrics["profit_factor"] is None
+    assert metrics["profit_factor_status"] == "NO_LOSSES_IN_SAMPLE"
+    assert metrics["fixed_10000_inr_net_pnl"] == 100.0
+    assert metrics["risk_100_inr_model_net_pnl"] == 9.0
+    assert metrics["net_return_pct"] == 1.0
+
+
+def test_bpr_confluence_is_not_available_before_its_formation():
+    zone = {"low": 99.0, "high": 101.0}
+    bprs = [
+        {"low": 99.5, "high": 100.5, "created_index": 12},
+        {"low": 99.5, "high": 100.5, "created_index": 18},
+    ]
+    assert _zone_confluences(zone, bprs, available_at=15) == ["BPR"]
+    assert _zone_confluences(zone, bprs, available_at=10) == []

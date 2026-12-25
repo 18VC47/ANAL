@@ -89,26 +89,75 @@ def add_indicators(cs):
     return cs
 
 def aggregate(cs, seconds):
-    buckets={}; counts={}
-    for x in cs:
-        t=x["t"]//seconds*seconds
-        b=buckets.get(t)
-        if b is None:
-            buckets[t]={"t":t,"o":x["o"],"h":x["h"],"l":x["l"],"c":x["c"],"v":x["v"]}
-            counts[t]=1
+    """Build only complete contiguous UTC-aligned higher-timeframe bars."""
+    buckets = {}
+    for candle in cs:
+        key = candle["t"] // seconds * seconds
+        bucket = buckets.get(key)
+        if bucket is None:
+            bucket = {"t": key, "o": candle["o"], "h": candle["h"], "l": candle["l"],
+                      "c": candle["c"], "v": candle["v"], "_count": 0, "_first_t": candle["t"],
+                      "_last_t": candle["t"]}
+            buckets[key] = bucket
         else:
-            b["h"]=max(b["h"],x["h"]); b["l"]=min(b["l"],x["l"]); b["c"]=x["c"]; b["v"]+=x["v"]
-            counts[t]+=1
-    expected=seconds//300
-    return [buckets[k] for k in sorted(buckets) if counts[k] == expected]
+            bucket["h"] = max(bucket["h"], candle["h"])
+            bucket["l"] = min(bucket["l"], candle["l"])
+            bucket["c"] = candle["c"]
+            bucket["v"] += candle["v"]
+            bucket["_last_t"] = candle["t"]
+        bucket["_count"] += 1
+    expected = seconds // 300
+    out = []
+    for key in sorted(buckets):
+        bucket = buckets[key]
+        if (bucket["_count"] == expected and bucket["_first_t"] == key
+                and bucket["_last_t"] == key + seconds - 300):
+            bucket.pop("_count"); bucket.pop("_first_t"); bucket.pop("_last_t")
+            out.append(bucket)
+    return out
 
-def latest(cs, t):
-    lo,hi=0,len(cs)
-    while lo<hi:
-        mid=(lo+hi)//2
-        if cs[mid]["t"]+300 <= t: lo=mid+1
-        else: hi=mid
-    return lo-1
+
+def latest(cs, t, interval_seconds=300):
+    """Index of last bar whose actual interval close is no later than t."""
+    lo, hi = 0, len(cs)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if cs[mid]["t"] + interval_seconds <= t:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo - 1
+
+
+def size_btc_to_inr_notional(target_notional_inr, entry_usd, usd_inr, lot_btc=None):
+    """Convert INR notional to BTC quantity, rounding down to the exchange lot step."""
+    lot_btc = LOT_BTC if lot_btc is None else float(lot_btc)
+    values = (target_notional_inr, entry_usd, usd_inr, lot_btc)
+    if any(float(value) <= 0 for value in values):
+        return 0.0, 0.0
+    target_btc = float(target_notional_inr) / (float(entry_usd) * float(usd_inr))
+    lots = math.floor(target_btc / lot_btc + 1e-12)
+    quantity_btc = lots * lot_btc
+    actual_notional_inr = quantity_btc * float(entry_usd) * float(usd_inr)
+    return round(quantity_btc, 8), round(actual_notional_inr, 2)
+
+
+def maintenance_margin_rate(notional_usd):
+    """Simplified published Delta BTCUSD MMR scaling above USD 100k."""
+    if notional_usd <= 100000:
+        return MAINT_MARGIN
+    slope_decimal_per_usd = 0.00000125 / 100.0
+    return MAINT_MARGIN + slope_decimal_per_usd * (notional_usd - 100000)
+
+
+def liquidation_price_proxy(side, entry_usd, leverage, maintenance_rate):
+    """Simplified isolated-margin threshold, not exchange-certified."""
+    if leverage <= 0 or entry_usd <= 0:
+        raise ValueError("leverage and entry price must be positive")
+    adverse_fraction = (1.0 / leverage) - maintenance_rate
+    if adverse_fraction <= 0:
+        return None
+    return entry_usd * (1 - adverse_fraction if side == "LONG" else 1 + adverse_fraction)
 
 def map_funding(rows):
     # Delta documents FUNDING:SYMBOL as a supported historical series.

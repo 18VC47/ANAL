@@ -17,8 +17,8 @@ def test_latest_waits_for_the_actual_timeframe_close():
     hourly = [{"t": 0}, {"t": 3600}, {"t": 7200}]
     assert latest(hourly, 899, 900) == -1
     assert latest(hourly, 900, 900) == 0
-    assert latest(hourly, 4499, 3600) == 0
-    assert latest(hourly, 4500, 3600) == 1
+    assert latest(hourly, 7199, 3600) == 0
+    assert latest(hourly, 7200, 3600) == 1
 
 
 def test_aggregate_keeps_only_complete_contiguous_bars():

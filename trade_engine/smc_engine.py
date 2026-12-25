@@ -891,7 +891,9 @@ def _nearest_liquidity_target(candles, structure, context, index, side, entry):
         candidates.extend(x for x in (context.get("pdh"), context.get("dealing_range_high"))
                           if x is not None and x > entry)
         indexed = structure.get("_nearest_high_target")
-        if indexed is not None and 0 <= index < len(indexed):
+        close_entry = _v(candles[index], "c") if 0 <= index < len(candles) else None
+        if (indexed is not None and 0 <= index < len(indexed)
+                and close_entry is not None and abs(entry - close_entry) <= 1e-10):
             pivot_target = indexed[index]
         else:
             known = [p["price"] for p in structure["short_highs"]
@@ -903,7 +905,9 @@ def _nearest_liquidity_target(candles, structure, context, index, side, entry):
     candidates.extend(x for x in (context.get("pdl"), context.get("dealing_range_low"))
                       if x is not None and x < entry)
     indexed = structure.get("_nearest_low_target")
-    if indexed is not None and 0 <= index < len(indexed):
+    close_entry = _v(candles[index], "c") if 0 <= index < len(candles) else None
+    if (indexed is not None and 0 <= index < len(indexed)
+            and close_entry is not None and abs(entry - close_entry) <= 1e-10):
         pivot_target = indexed[index]
     else:
         known = [p["price"] for p in structure["short_lows"]

@@ -2,6 +2,13 @@ name: ChartLab BTC Trade Alerts
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'trade_engine/regime_engine.py'
+      - 'trade_engine/live_scanner.py'
+      - 'trade_engine/config.py'
+      - '.github/workflows/btc-trade-alerts.yml'
   schedule:
     # Best-effort cadence only: GitHub may delay or skip scheduled runs.
     - cron: '*/5 * * * *'

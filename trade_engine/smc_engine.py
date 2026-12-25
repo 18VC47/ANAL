@@ -811,18 +811,106 @@ def _zone_confluences(zone, bprs, existing=None, available_at=None):
     return sorted(set(tags))
 
 
+def _fenwick_prefix(tree, count):
+    total = 0
+    while count > 0:
+        total += tree[count]
+        count -= count & -count
+    return total
+
+
+def _fenwick_add(tree, position, amount=1):
+    index = position + 1
+    while index < len(tree):
+        tree[index] += amount
+        index += index & -index
+
+
+def _fenwick_kth(tree, order):
+    """Zero-based position of the order-th active item (order is 1-based)."""
+    size = len(tree) - 1
+    index = 0
+    step = 1 << (size.bit_length() - 1) if size else 0
+    while step:
+        candidate = index + step
+        if candidate <= size and tree[candidate] < order:
+            index = candidate
+            order -= tree[candidate]
+        step >>= 1
+    return index
+
+
+def _nearest_confirmed_price_by_bar(candles, pivots, direction):
+    """Exact nearest active pivot-price lookup for every bar in O(n log n)."""
+    prices = sorted({float(p["price"]) for p in pivots})
+    if not prices:
+        return [None] * len(candles)
+    price_index = {price: i for i, price in enumerate(prices)}
+    by_confirmation = defaultdict(list)
+    for pivot in pivots:
+        by_confirmation[int(pivot["confirm_index"])].append(
+            price_index[float(pivot["price"])]
+        )
+    tree = [0] * (len(prices) + 1)
+    results = [None] * len(candles)
+    total = 0
+    for i, candle in enumerate(candles):
+        # Strictly earlier confirmation matches the engine's existing target rule.
+        for position in by_confirmation.get(i - 1, []):
+            _fenwick_add(tree, position)
+            total += 1
+        if not total:
+            continue
+        entry = _v(candle, "c")
+        if direction == "ABOVE":
+            start = bisect_right(prices, entry)
+            before = _fenwick_prefix(tree, start)
+            if before < total:
+                results[i] = prices[_fenwick_kth(tree, before + 1)]
+        else:
+            before = _fenwick_prefix(tree, bisect_left(prices, entry))
+            if before:
+                results[i] = prices[_fenwick_kth(tree, before)]
+    return results
+
+
+def _prepare_nearest_liquidity_targets(candles, structure):
+    """Pre-index nearest confirmed swing liquidity without future pivots."""
+    structure["_nearest_high_target"] = _nearest_confirmed_price_by_bar(
+        candles, structure["short_highs"], "ABOVE"
+    )
+    structure["_nearest_low_target"] = _nearest_confirmed_price_by_bar(
+        candles, structure["short_lows"], "BELOW"
+    )
+    return structure
+
+
 def _nearest_liquidity_target(candles, structure, context, index, side, entry):
     candidates = []
     if side == "LONG":
         candidates.extend(x for x in (context.get("pdh"), context.get("dealing_range_high"))
                           if x is not None and x > entry)
-        candidates.extend(p["price"] for p in structure["short_highs"]
-                          if p["confirm_index"] < index and p["price"] > entry)
+        indexed = structure.get("_nearest_high_target")
+        if indexed is not None and 0 <= index < len(indexed):
+            pivot_target = indexed[index]
+        else:
+            known = [p["price"] for p in structure["short_highs"]
+                     if p["confirm_index"] < index and p["price"] > entry]
+            pivot_target = min(known) if known else None
+        if pivot_target is not None:
+            candidates.append(pivot_target)
         return min(candidates) if candidates else None
     candidates.extend(x for x in (context.get("pdl"), context.get("dealing_range_low"))
                       if x is not None and x < entry)
-    candidates.extend(p["price"] for p in structure["short_lows"]
-                      if p["confirm_index"] < index and p["price"] < entry)
+    indexed = structure.get("_nearest_low_target")
+    if indexed is not None and 0 <= index < len(indexed):
+        pivot_target = indexed[index]
+    else:
+        known = [p["price"] for p in structure["short_lows"]
+                 if p["confirm_index"] < index and p["price"] < entry]
+        pivot_target = max(known) if known else None
+    if pivot_target is not None:
+        candidates.append(pivot_target)
     return max(candidates) if candidates else None
 
 
@@ -1136,6 +1224,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     """Build separate signals for Guardeer's four POIs and advanced block modules."""
     validate_candles(candles)
     structure = map_structure(candles)
+    _prepare_nearest_liquidity_targets(candles, structure)
     bias = build_bias_context(candles)
     fvgs = detect_fvgs(candles)
     bprs = detect_bprs(fvgs)

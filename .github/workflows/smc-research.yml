@@ -54,5 +54,6 @@ jobs:
           path: |
             trade_engine/reports/smc_backtest.json
             trade_engine/reports/smc_trades.csv
+            trade_engine/reports/smc_strategy_trades.csv
           if-no-files-found: warn
           retention-days: 30

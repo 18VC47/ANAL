@@ -42,28 +42,27 @@ From trade_engine/:
 The scanner writes reports/latest_backtest.json and persists the journal. Scheduled GitHub Actions runs are best-effort, not a guaranteed daemon.
 
 
-## Guardeer-inspired SMC research engine (separate, no live alerts)
+## Guardeer-inspired SMC v2 research engine (separate, no live alerts)
 
-The first mechanical SMC research implementation is in \`smc_engine.py\`. Its lecture-to-rule mapping and known approximations are documented in \`SMC_RULEBOOK.md\`.
+The separate engine is `smc_engine.py`; the lecture-to-rule mapping and explicit approximations are documented in `SMC_RULEBOOK.md`.
 
-V1 core setup:
-- Completed UTC Monthly/Weekly/Daily context and a rolling 20-day dealing-range proxy.
-- OHLC/OLHC intraperiod path for completed HTF bars; Daily PDH/PDL sweep-and-reclaim bias.
-- Confirmed three-candle STH/STL pivots, nested ITH/ITL candidates, body-close BOS/CHoCH and first post-break IDM candidates.
-- External/internal liquidity sweep candidate, then same-direction CHoCH.
-- Three-candle FVG and displacement-origin OB/AOB candidate; core entry requires OB/FVG overlap and a later retest.
-- Resting POI-midpoint limit-entry assumption on the retest candle, conservative stop-first handling, fees/slippage and INR P&L examples.
+V2 evaluates these modules independently:
+- Lecture 6: `POI1_IDM_SWEEP`, `POI2_FIRST_OB_BEYOND_IDM`, `POI3_LAST_OB_BEFORE_CHOCH`, `POI4_BOS_CHOCH_SWEEP`.
+- Lecture 7: `ADV_AOB_RETEST`, `ADV_MITIGATION_RETEST`, `ADV_BREAKER_RETEST`, `ADV_REJECTION_RETEST`, `ADV_RECLAIM_RETEST`.
+- Lecture 8/9: STH/STL, ITH/ITL, protected swing candidates, Monthly/Weekly/Daily bias, PDH/PDL sweep-reclaim, Premium/Discount and BPR confluence.
 
-Run the research backtest from \`trade_engine/\`:
+Run a 2-year research test from `trade_engine/`:
 
     python smc_backtest.py --days 730 --max-candles 80000 --output-dir reports
 
-The GitHub Actions workflow \`smc-research.yml\` runs the full pytest suite and a 730-day BTCUSDT spot research backtest. Reports are uploaded as an Actions artifact. This workflow is research-only: it does not send emails, modify the existing scanner, or place orders.
+The `smc-research.yml` workflow runs the full pytest suite and BTCUSDT spot backtest. It uploads:
+- `smc_backtest.json` — overall portfolio, all independent modules, chronological metrics, fill audit and fee sensitivity.
+- `smc_trades.csv` — deterministic one-position portfolio trades.
+- `smc_strategy_trades.csv` — trade-level output for each POI and advanced-block module separately.
 
-Important v1 limitations:
-- It is a conservative, mechanical approximation, not a verbatim recreation of every discretionary lecture example.
-- The four Lecture 6 POI modules and advanced block types are not all independent entry strategies yet. See the rulebook for exact coverage and gaps.
-- Execution is 15M only; 1M/5M refinement is not implemented in v1.
-- Research/validation/test segments are chronological diagnostics with fixed rules, not proof of profitability.
-- Data is Binance BTCUSDT spot OHLCV. This is not Delta perpetual validation; funding, mark-price, leverage and liquidation mechanics are excluded.
-- No SMC alerts are enabled by this workflow. A low/negative/insufficient out-of-sample result must remain a failed/insufficient result, not be tuned until it looks profitable.
+Important:
+- Long setups require bullish HTF bias and Discount; shorts require bearish bias and Premium. Opposing 4H structure blocks a candidate.
+- High estimated cost relative to stop-risk is not used as a blanket filter. Fees/slippage are deducted from every trade; cost-in-R is reported and fee sensitivity is tested.
+- The four POIs and advanced blocks use explicit mechanical approximations. Review the rulebook before treating a detector as a faithful recreation of discretionary video examples.
+- No SMC live alerts are enabled by this research workflow. It does not modify the existing email scanner or daily BTC report and does not place orders.
+- Binance BTCUSDT spot results are not Delta perpetual results; funding, mark-price, leverage and liquidation are excluded.

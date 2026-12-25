@@ -128,7 +128,7 @@ def map_structure(candles):
         if active_highs:
             p = active_highs[-1]
             if close > p["price"] and p["index"] not in used_highs:
-                kind = "CHOCH_UP" if trend in ("BEARISH", "NEUTRAL") else "BOS_UP"
+                kind = "CHOCH_UP" if trend == "BEARISH" else "BOS_UP"
                 event = {"kind": kind, "index": i, "level": p["price"],
                          "swing_index": p["index"], "side": "LONG"}
                 events.append(event); events_at[i].append(event); used_highs.add(p["index"])
@@ -137,7 +137,7 @@ def map_structure(candles):
         if active_lows:
             p = active_lows[-1]
             if close < p["price"] and p["index"] not in used_lows:
-                kind = "CHOCH_DOWN" if trend in ("BULLISH", "NEUTRAL") else "BOS_DOWN"
+                kind = "CHOCH_DOWN" if trend == "BULLISH" else "BOS_DOWN"
                 event = {"kind": kind, "index": i, "level": p["price"],
                          "swing_index": p["index"], "side": "SHORT"}
                 events.append(event); events_at[i].append(event); used_lows.add(p["index"])
@@ -270,54 +270,159 @@ def detect_rejection_blocks(candles, structure=None, wick_body_ratio=1.5):
     return zones
 
 
-def detect_breaker_candidates(candles, order_blocks):
-    """An OB closes through its far boundary; first held retest becomes a breaker."""
+def detect_breaker_candidates(candles, order_blocks, liquidity_sweeps=None, max_wait=512):
+    """Breaker candidates require the lecture's two-sided sweep sequence before retest."""
+    liquidity_sweeps = liquidity_sweeps or []
+    sweeps_by_index = defaultdict(list)
+    for sweep in liquidity_sweeps:
+        sweeps_by_index[int(sweep["index"])].append(sweep)
+
     results = []
     for ob in order_blocks:
-        invalid = None
-        for i in range(ob["created_index"] + 1, len(candles)):
+        invalid_index = None
+        for i in range(ob["created_index"] + 1, min(len(candles), ob["created_index"] + max_wait + 1)):
             close = _v(candles[i], "c")
-            if (close > ob["high"] if ob["side"] == "SHORT" else close < ob["low"]):
-                invalid = i
+            broken = close > ob["high"] if ob["side"] == "SHORT" else close < ob["low"]
+            if broken:
+                invalid_index = i
                 break
-        if invalid is None:
+        if invalid_index is None:
             continue
+
         side = "LONG" if ob["side"] == "SHORT" else "SHORT"
-        for i in range(invalid + 1, len(candles)):
+        required = ("SSL", "BSL") if side == "LONG" else ("BSL", "SSL")
+        sequence = []
+        for i in range(ob["created_index"] + 1, invalid_index + 1):
+            sequence.extend(x["pool"] for x in sweeps_by_index.get(i, []))
+        matched = False
+        cursor = 0
+        for pool in sequence:
+            if pool == required[cursor]:
+                cursor += 1
+                if cursor == 2:
+                    matched = True
+                    break
+        if not matched:
+            continue
+
+        for i in range(invalid_index + 1, min(len(candles), invalid_index + max_wait + 1)):
             c = candles[i]
             touched = _v(c, "l") <= ob["high"] and _v(c, "h") >= ob["low"]
             held = _v(c, "c") > ob["high"] if side == "LONG" else _v(c, "c") < ob["low"]
             if touched and held:
-                results.append({"kind": "BREAKER", "side": side, "low": ob["low"],
-                                "high": ob["high"], "mid": ob["mid"], "created_index": i,
-                                "source_index": ob["source_index"], "invalidated_index": invalid})
+                results.append({
+                    "kind": "BREAKER", "side": side, "low": ob["low"], "high": ob["high"],
+                    "mid": ob["mid"], "created_index": i, "source_index": ob["source_index"],
+                    "invalidated_index": invalid_index, "liquidity_sequence": list(required),
+                    "rule_status": "two_sided_liquidity_sequence_confirmed",
+                })
                 break
     return results
 
 
 def detect_mitigation_candidates(candles, structure=None, order_blocks=None):
-    """Swing-failure continuation candidates; deliberately tagged as approximations."""
+    """Swing-failure continuation candidates, using indexed lookups for long histories."""
     structure = structure or map_structure(candles)
     order_blocks = order_blocks if order_blocks is not None else detect_order_blocks(candles, structure)
     events = structure["events"]
+    event_by_kind = {
+        "LONG": [e for e in events if e["kind"] in ("BOS_UP", "CHOCH_UP")],
+        "SHORT": [e for e in events if e["kind"] in ("BOS_DOWN", "CHOCH_DOWN")],
+    }
+    event_indices = {side: [e["index"] for e in seq] for side, seq in event_by_kind.items()}
+    obs_by_side = {
+        side: sorted([o for o in order_blocks if o["side"] == side], key=lambda x: x["created_index"])
+        for side in ("LONG", "SHORT")
+    }
+    ob_indices = {side: [o["created_index"] for o in seq] for side, seq in obs_by_side.items()}
     results = []
-    for pivot, side, break_kinds, wrong_side in (
-        *((p, "LONG", ("BOS_UP", "CHOCH_UP"), lambda c, q: _v(c, "c") < q) for p in structure["short_lows"]),
-        *((p, "SHORT", ("BOS_DOWN", "CHOCH_DOWN"), lambda c, q: _v(c, "c") > q) for p in structure["short_highs"]),
+
+    for pivot, side in (
+        *((p, "LONG") for p in structure["short_lows"]),
+        *((p, "SHORT") for p in structure["short_highs"]),
     ):
-        following = [e for e in events if e["index"] > pivot["confirm_index"] and e["kind"] in break_kinds]
-        if not following:
+        seq = event_by_kind[side]
+        pos = bisect_right(event_indices[side], pivot["confirm_index"])
+        if pos >= len(seq):
             continue
-        event = following[0]
-        if any(wrong_side(candles[k], pivot["price"]) for k in range(pivot["confirm_index"], event["index"])):
+        event = seq[pos]
+        if side == "LONG":
+            failed = any(_v(candles[k], "c") < pivot["price"]
+                         for k in range(pivot["confirm_index"], event["index"]))
+        else:
+            failed = any(_v(candles[k], "c") > pivot["price"]
+                         for k in range(pivot["confirm_index"], event["index"]))
+        if failed:
             continue
-        candidates = [o for o in order_blocks if o["side"] == side and
-                      pivot["confirm_index"] <= o["created_index"] <= event["index"]]
+        blocks = obs_by_side[side]
+        left = bisect_right(ob_indices[side], pivot["confirm_index"])
+        right = bisect_right(ob_indices[side], event["index"])
+        candidates = blocks[left:right]
         if candidates:
             ob = candidates[-1]
-            results.append({**ob, "kind": "MITIGATION", "created_index": event["index"],
-                            "failed_swing_index": pivot["index"], "rule_status": "mechanical_candidate"})
+            results.append({
+                **ob, "kind": "MITIGATION", "created_index": event["index"],
+                "failed_swing_index": pivot["index"], "rule_status": "mechanical_candidate",
+            })
     return results
+
+
+def detect_rejection_blocks(candles, structure=None, wick_body_ratio=1.5,
+                            minimum_wicks=2, cluster_bars=10):
+    """Wick-based rejection zones; LTF requires repeated wick evidence by default."""
+    structure = structure or map_structure(candles)
+    atr = atr_series(candles)
+    raw = []
+    for pivot in structure["short_highs"] + structure["short_lows"]:
+        i, c = pivot["index"], candles[pivot["index"]]
+        body = max(abs(_v(c, "c") - _v(c, "o")), 1e-12)
+        upper = _v(c, "h") - max(_v(c, "o"), _v(c, "c"))
+        lower = min(_v(c, "o"), _v(c, "c")) - _v(c, "l")
+        if pivot["kind"] == "STH" and upper >= wick_body_ratio * body and (
+                atr[i] is None or upper >= 0.15 * atr[i]):
+            lo = max(_v(c, "o"), _v(c, "c"))
+            raw.append({"side": "SHORT", "low": lo, "high": _v(c, "h"),
+                        "index": i, "confirm_index": pivot["confirm_index"],
+                        "wick_ratio": upper / body})
+        elif pivot["kind"] == "STL" and lower >= wick_body_ratio * body and (
+                atr[i] is None or lower >= 0.15 * atr[i]):
+            hi = min(_v(c, "o"), _v(c, "c"))
+            raw.append({"side": "LONG", "low": _v(c, "l"), "high": hi,
+                        "index": i, "confirm_index": pivot["confirm_index"],
+                        "wick_ratio": lower / body})
+
+    zones, consumed = [], set()
+    raw.sort(key=lambda x: x["index"])
+    raw_indices = [x["index"] for x in raw]
+    for item in raw:
+        if item["index"] in consumed:
+            continue
+        tolerance = max(0.0015 * ((item["low"] + item["high"]) / 2),
+                        0.25 * (atr[item["index"]] or 0))
+        left = bisect_right(raw_indices, item["index"] - cluster_bars - 1)
+        right = bisect_right(raw_indices, item["index"] + cluster_bars)
+        nearby = raw[left:right]
+        cluster = [
+            x for x in nearby
+            if x["side"] == item["side"]
+            and abs(((x["low"] + x["high"]) / 2) -
+                    ((item["low"] + item["high"]) / 2)) <= tolerance
+        ]
+        if len(cluster) < minimum_wicks:
+            continue
+        for x in cluster:
+            consumed.add(x["index"])
+        low = min(x["low"] for x in cluster)
+        high = max(x["high"] for x in cluster)
+        created = max(x["confirm_index"] for x in cluster)
+        zones.append({
+            "kind": "REJECTION", "side": item["side"], "low": low, "high": high,
+            "mid": (low + high) / 2, "created_index": created,
+            "source_indices": sorted(x["index"] for x in cluster),
+            "wick_count": len(cluster),
+            "wick_ratio_min": round(min(x["wick_ratio"] for x in cluster), 3),
+        })
+    return zones
 
 
 def _period_start(timestamp_ms, timeframe):
@@ -507,6 +612,339 @@ def _metrics(trades):
     }
 
 
+
+def detect_bprs(fvg_zones):
+    """Balance Price Range candidates from overlapping opposing FVGs."""
+    bullish = [z for z in fvg_zones if z["side"] == "LONG"]
+    bearish = [z for z in fvg_zones if z["side"] == "SHORT"]
+    results = []
+    bearish.sort(key=lambda z: z["created_index"])
+    bearish_indices = [z["created_index"] for z in bearish]
+    for up in bullish:
+        left = bisect_right(bearish_indices, up["created_index"] - 97)
+        right = bisect_right(bearish_indices, up["created_index"] + 96)
+        for down in bearish[left:right]:
+            overlap = _overlap(up, down)
+            if overlap:
+                results.append({
+                    "kind": "BPR", "side": "BOTH", "low": overlap[0], "high": overlap[1],
+                    "mid": sum(overlap) / 2,
+                    "created_index": max(up["created_index"], down["created_index"]),
+                    "bullish_fvg_index": up["created_index"],
+                    "bearish_fvg_index": down["created_index"],
+                })
+    return results
+
+
+def _pd_location_aligned(context, side):
+    location = context.get("premium_discount")
+    return location == ("DISCOUNT" if side == "LONG" else "PREMIUM")
+
+
+def _zone_confluences(zone, bprs, existing=None):
+    tags = list(existing or [])
+    for bpr in bprs:
+        if _overlap(zone, bpr):
+            tags.append("BPR")
+            break
+    return sorted(set(tags))
+
+
+def _nearest_liquidity_target(candles, structure, context, index, side, entry):
+    candidates = []
+    if side == "LONG":
+        candidates.extend(x for x in (context.get("pdh"), context.get("dealing_range_high"))
+                          if x is not None and x > entry)
+        candidates.extend(p["price"] for p in structure["short_highs"]
+                          if p["confirm_index"] < index and p["price"] > entry)
+        return min(candidates) if candidates else None
+    candidates.extend(x for x in (context.get("pdl"), context.get("dealing_range_low"))
+                      if x is not None and x < entry)
+    candidates.extend(p["price"] for p in structure["short_lows"]
+                      if p["confirm_index"] < index and p["price"] < entry)
+    return max(candidates) if candidates else None
+
+
+def _market_sweep_signal(candles, structure, bias, index, side, stop_extreme,
+                         module, setup, source, level, min_rr=1.5):
+    """Market-style sweep entry at next bar open; no same-candle close fill."""
+    if index + 1 >= len(candles):
+        return None
+    ctx = bias["contexts"][index]
+    if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
+        return None
+    if not _pd_location_aligned(ctx, side):
+        return None
+    if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
+        return None
+    atr = atr_series(candles[max(0, index - 30):index + 1])[-1]
+    if atr is None or atr <= 0:
+        return None
+    close = _v(candles[index], "c")
+    buffer = 0.10 * atr
+    stop = stop_extreme - buffer if side == "LONG" else stop_extreme + buffer
+    target = _nearest_liquidity_target(candles, structure, ctx, index, side, close)
+    risk = close - stop if side == "LONG" else stop - close
+    reward = target - close if side == "LONG" and target is not None else (
+        close - target if side == "SHORT" and target is not None else 0)
+    if target is None or risk <= 0 or reward / risk < min_rr:
+        return None
+    return {
+        "signal_index": index, "side": side, "entry_mode": "NEXT_OPEN",
+        "entry_reference": close, "stop": stop, "target": target,
+        "planned_rr": round(reward / risk, 3), "poi_module": module,
+        "setup": setup, "liquidity_source": source, "liquidity_level": level,
+        "bias": ctx["bias"], "block_type": None,
+    }
+
+
+def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
+                               setup, start_index=None, max_wait=32,
+                               stop_extreme=None, min_rr=1.5, confluences=None):
+    """Find first post-creation midpoint retest with directional close confirmation."""
+    start = max(zone["created_index"] + 1, start_index or 0)
+    end = min(len(candles) - 1, start + max_wait)
+    entry = float(zone["mid"])
+    for i in range(start, end + 1):
+        ctx = bias["contexts"][i]
+        if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
+            continue
+        if not _pd_location_aligned(ctx, side):
+            continue
+        if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
+            continue
+        bar = candles[i]
+        touched = _v(bar, "l") <= entry <= _v(bar, "h")
+        rejection = (_v(bar, "c") > entry and _v(bar, "c") > _v(bar, "o")) if side == "LONG" else (
+            _v(bar, "c") < entry and _v(bar, "c") < _v(bar, "o"))
+        if not touched or not rejection:
+            continue
+        atr = atr_series(candles[max(0, i - 30):i + 1])[-1]
+        if atr is None or atr <= 0:
+            continue
+        buffer = 0.10 * atr
+        if side == "LONG":
+            stop = min(zone["low"], stop_extreme) - buffer if stop_extreme is not None else zone["low"] - buffer
+        else:
+            stop = max(zone["high"], stop_extreme) + buffer if stop_extreme is not None else zone["high"] + buffer
+        target = _nearest_liquidity_target(candles, structure, ctx, i, side, entry)
+        risk = entry - stop if side == "LONG" else stop - entry
+        reward = target - entry if side == "LONG" and target is not None else (
+            entry - target if side == "SHORT" and target is not None else 0)
+        if target is None or risk <= 0 or reward / risk < min_rr:
+            continue
+        return {
+            "signal_index": i, "side": side, "entry_mode": "LIMIT_POI_MID",
+            "entry_reference": entry, "entry_limit": entry, "stop": stop, "target": target,
+            "planned_rr": round(reward / risk, 3), "zone": [zone["low"], zone["high"]],
+            "poi_module": module, "setup": setup,
+            "liquidity_source": zone.get("liquidity_source", "POI_RETEST"),
+            "liquidity_level": zone.get("liquidity_level"),
+            "bias": ctx["bias"], "block_type": zone.get("kind"),
+            "confluences": confluences or [],
+            "zone_created_index": zone["created_index"],
+            "zone_source_index": zone.get("source_index"),
+        }
+    return None
+
+
+def detect_reclaim_candidates(candles, structure, order_blocks, bias_context,
+                               max_anchor_age=96):
+    """Mechanical reclaim candidates: completed daily sweep/reclaim + LTF MSS + left-side OB."""
+    anchors = []
+    previous_reason = None
+    for i, ctx in enumerate(bias_context["contexts"]):
+        reason = ctx.get("daily_reason")
+        if reason != previous_reason and reason in ("PDL_SWEEP_RECLAIM", "PDH_SWEEP_RECLAIM"):
+            side = "LONG" if reason == "PDL_SWEEP_RECLAIM" else "SHORT"
+            anchors.append({"index": i, "side": side, "reason": reason})
+        previous_reason = reason
+
+    results = []
+    choch_events = [e for e in structure["events"] if e["kind"] in ("CHOCH_UP", "CHOCH_DOWN")]
+    for anchor in anchors:
+        side = anchor["side"]
+        next_events = [e for e in choch_events
+                       if e["side"] == side and anchor["index"] < e["index"] <= anchor["index"] + max_anchor_age]
+        if not next_events:
+            continue
+        event = next_events[0]
+        candidates = [o for o in order_blocks
+                      if o["side"] == side and o["created_index"] == event["index"]
+                      and o["source_index"] >= anchor["index"]]
+        if not candidates:
+            continue
+        # Last valid left-side swing block preceding the confirming structure shift.
+        block = max(candidates, key=lambda x: x["source_index"])
+        results.append({
+            **block, "kind": "RECLAIM", "created_index": event["index"],
+            "anchor_index": anchor["index"], "mss_index": event["index"],
+            "anchor_reason": anchor["reason"],
+            "rule_status": "mechanical_reclaim_candidate",
+        })
+    return results
+
+
+def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
+    """Build separate signals for Guardeer's four POIs and advanced block modules."""
+    validate_candles(candles)
+    structure = map_structure(candles)
+    bias = build_bias_context(candles)
+    fvgs = detect_fvgs(candles)
+    bprs = detect_bprs(fvgs)
+    obs = detect_order_blocks(candles, structure, fvgs)
+    sweeps = detect_liquidity_sweeps(candles, structure, bias)
+    signals = []
+    module_counts = defaultdict(int)
+
+    def add(signal):
+        if signal:
+            signals.append(signal)
+            module_counts[signal["poi_module"]] += 1
+
+    # POI 1: IDM sweep/reclaim. The sweep candle confirms; execution is next bar open.
+    idm_events = [e for e in structure["events"] if e["kind"] in ("IDM_LOW", "IDM_HIGH")]
+    idm_swings = {e["swing_index"]: e for e in idm_events}
+    used_idm = set()
+    for sweep in sweeps:
+        if sweep.get("swing_index") not in idm_swings:
+            continue
+        idm = idm_swings[sweep["swing_index"]]
+        key = (idm["index"], sweep["swing_index"], sweep["side"])
+        if key in used_idm:
+            continue
+        signal = _market_sweep_signal(
+            candles, structure, bias, sweep["index"], sweep["side"], sweep["extreme"],
+            "POI1_IDM_SWEEP", "IDM_SWEEP_IFSC_RECLAIM",
+            sweep["source"], sweep["level"], min_rr,
+        )
+        if signal:
+            signal["idm_index"] = idm["index"]
+            signal["idm_level"] = idm["level"]
+            add(signal)
+            used_idm.add(key)
+
+    # POI 2: IDM is body-close invalidated; use the first valid OB beyond it.
+    sorted_obs = sorted(obs, key=lambda x: x["created_index"])
+    for idm in idm_events:
+        side, level = idm["side"], idm["level"]
+        failed_at = None
+        for i in range(idm["index"] + 1, min(len(candles), idm["index"] + sweep_wait + 1)):
+            close = _v(candles[i], "c")
+            invalid = close < level if side == "LONG" else close > level
+            if invalid:
+                failed_at = i
+                break
+        if failed_at is None:
+            continue
+        first_block = None
+        for ob in sorted_obs:
+            if ob["created_index"] < failed_at or ob["side"] != side:
+                continue
+            beyond = ob["high"] < level if side == "LONG" else ob["low"] > level
+            if beyond:
+                first_block = ob
+                break
+        if first_block:
+            block = {**first_block, "liquidity_source": "IDM_INVALIDATION",
+                     "liquidity_level": level}
+            add(_first_limit_retest_signal(
+                candles, structure, bias, block, side,
+                "POI2_FIRST_OB_BEYOND_IDM", "FIRST_OB_AFTER_IDM_FAILURE",
+                first_block["created_index"], retest_wait, min_rr=min_rr,
+                confluences=_zone_confluences(
+                    first_block, bprs,
+                    ["AOB_WITHOUT_FVG"] if first_block["kind"] == "AOB" else ["OB_FVG"],
+                ),
+            ))
+
+    # POI 3: last opposing-candle block immediately preceding a confirmed CHoCH.
+    for event in structure["events"]:
+        if event["kind"] not in ("CHOCH_UP", "CHOCH_DOWN"):
+            continue
+        side = event["side"]
+        blocks = [o for o in obs if o["side"] == side and o["created_index"] == event["index"]]
+        if not blocks:
+            continue
+        block = max(blocks, key=lambda x: x["source_index"])
+        add(_first_limit_retest_signal(
+            candles, structure, bias, block, side,
+            "POI3_LAST_OB_BEFORE_CHOCH", "LAST_OB_BEFORE_CHOCH",
+            event["index"], retest_wait, min_rr=min_rr,
+            confluences=_zone_confluences(
+                block, bprs,
+                ["OB_FVG"] if block["fvg_confluence"] else ["AOB_WITHOUT_FVG"],
+            ),
+        ))
+
+    # POI 4: sweep of a swing level that was used by a BOS/CHoCH event.
+    structure_levels = {
+        e["swing_index"] for e in structure["events"]
+        if e["kind"] in ("BOS_UP", "BOS_DOWN", "CHOCH_UP", "CHOCH_DOWN")
+    }
+    for sweep in sweeps:
+        if sweep.get("swing_index") not in structure_levels:
+            continue
+        signal = _market_sweep_signal(
+            candles, structure, bias, sweep["index"], sweep["side"], sweep["extreme"],
+            "POI4_BOS_CHOCH_SWEEP", "STRUCTURE_LEVEL_SWEEP_RECLAIM",
+            sweep["source"], sweep["level"], min_rr,
+        )
+        add(signal)
+
+    # Advanced block strategy modules. Each block type is evaluated independently.
+    for ob in obs:
+        if ob["kind"] == "AOB":
+            add(_first_limit_retest_signal(
+                candles, structure, bias, ob, ob["side"], "ADV_AOB_RETEST",
+                "ADVANCED_OB_NO_FVG", ob["created_index"], retest_wait,
+                min_rr=min_rr, confluences=_zone_confluences(ob, bprs, ["MEAN_THRESHOLD"]),
+            ))
+
+    mitigation = detect_mitigation_candidates(candles, structure, obs)
+    for block in mitigation:
+        add(_first_limit_retest_signal(
+            candles, structure, bias, block, block["side"], "ADV_MITIGATION_RETEST",
+            "FAILED_SWING_MITIGATION", block["created_index"], retest_wait,
+            min_rr=min_rr, confluences=["SWING_FAILURE", "OB_RETEST"],
+        ))
+
+    breakers = detect_breaker_candidates(candles, obs, sweeps)
+    for block in breakers:
+        add(_first_limit_retest_signal(
+            candles, structure, bias, block, block["side"], "ADV_BREAKER_RETEST",
+            "TWO_SIDED_LIQUIDITY_BREAKER", block["created_index"], retest_wait,
+            min_rr=min_rr, confluences=block.get("liquidity_sequence", []),
+        ))
+
+    rejection_blocks = detect_rejection_blocks(candles, structure, minimum_wicks=2)
+    for block in rejection_blocks:
+        add(_first_limit_retest_signal(
+            candles, structure, bias, block, block["side"], "ADV_REJECTION_RETEST",
+            "REPEATED_WICK_REJECTION_BLOCK", block["created_index"], retest_wait,
+            min_rr=min_rr, confluences=[f"{block['wick_count']}_WICKS", "WICK_50_PERCENT"],
+        ))
+
+    reclaim_blocks = detect_reclaim_candidates(candles, structure, obs, bias)
+    for block in reclaim_blocks:
+        add(_first_limit_retest_signal(
+            candles, structure, bias, block, block["side"], "ADV_RECLAIM_RETEST",
+            "HTF_REVERSAL_MSS_LEFT_SIDE_RECLAIM", block["created_index"], retest_wait,
+            min_rr=min_rr, confluences=["HTF_DAILY_SWEEP", "MSS"],
+        ))
+
+    diagnostics = {
+        "module_candidate_counts": dict(module_counts),
+        "fvg_count": len(fvgs), "bpr_count": len(bprs), "ob_count": len(obs),
+        "aob_count": sum(1 for x in obs if x["kind"] == "AOB"),
+        "mitigation_count": len(mitigation), "breaker_count": len(breakers),
+        "rejection_block_count": len(rejection_blocks), "reclaim_block_count": len(reclaim_blocks),
+        "idm_event_count": len(idm_events), "liquidity_sweep_count": len(sweeps),
+        "structure_event_count": len(structure["events"]),
+    }
+    return signals, diagnostics
+
+
 def find_smc_signals(candles, min_rr=1.5, max_wait=24, retest_wait=32):
     """HTF bias + liquidity sweep + LTF CHoCH + overlapping OB/FVG retest."""
     validate_candles(candles)
@@ -636,7 +1074,9 @@ def find_smc_signals(candles, min_rr=1.5, max_wait=24, retest_wait=32):
 
 def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
               start_index=0, end_index=None):
-    by_index = {s["signal_index"]: s for s in signals}
+    by_index = {}
+    for signal in sorted(signals, key=lambda x: -float(x.get("planned_rr", 0))):
+        by_index.setdefault(signal["signal_index"], signal)
     end_index = min(len(candles), end_index if end_index is not None else len(candles))
     i = max(0, start_index)
     trades = []
@@ -658,7 +1098,9 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         stop, target, side = s["stop"], s["target"], s["side"]
         risk = entry - stop if side == "LONG" else stop - entry
         reward = target - entry if side == "LONG" else entry - target
-        if risk <= 0 or reward <= 0 or reward / risk < 1.5 or cost_rate * entry / risk > 0.25:
+        # Costs are deducted from realised R; do not reject a setup merely because
+        # its estimated costs exceed an arbitrary fraction of initial risk.
+        if risk <= 0 or reward <= 0 or reward / risk < 1.5:
             i += 1
             continue
         exit_i = min(entry_i + max_hold, end_index - 1)
@@ -684,6 +1126,8 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         risk_notional = min(100.0 / max(risk / entry, 1e-12), 10000.0)
         trades.append({
             **{k: s[k] for k in ("side", "setup", "poi_module", "liquidity_source", "bias")},
+            "block_type": s.get("block_type"),
+            "confluences": "|".join(s.get("confluences", [])),
             "entry_mode": s.get("entry_mode", "NEXT_OPEN"),
             "entry_time": int(candles[entry_i]["t"]), "exit_time": int(candles[exit_i]["t"]),
             "entry": round(entry, 2), "stop": round(stop, 2), "target": round(target, 2),
@@ -743,7 +1187,7 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
                 if actual_rr < 1.5:
                     reason = "actual_entry_rr_below_1_5"
                 elif cost_r > 0.25:
-                    reason = "round_trip_costs_above_0_25R"
+                    reason = "eligible_high_cost"
                 else:
                     reason = "eligible"
         counts[reason] += 1
@@ -758,7 +1202,8 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
         })
     return {
         "candidate_signals": len(signals),
-        "eligible_entries": counts.get("eligible", 0),
+        "eligible_entries": counts.get("eligible", 0) + counts.get("eligible_high_cost", 0),
+        "eligible_high_cost_entries": counts.get("eligible_high_cost", 0),
         "rejected_by_reason": dict(counts),
         "actual_entry_rr": {
             "min": round(min(actual_rr_values), 3) if actual_rr_values else None,
@@ -776,36 +1221,101 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
 
 def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     validate_candles(candles)
-    signals = find_smc_signals(candles)
-    fill_audit = audit_signal_fills(candles, signals, fee_bps, slippage_bps)
+    signals, diagnostics = find_poi_module_signals(candles)
     n = len(candles)
     train_end, val_end = int(n * 0.60), int(n * 0.80)
     segments = {"research": (0, train_end), "validation": (train_end, val_end), "test": (val_end, n)}
-    output = {}
-    for name, (start, end) in segments.items():
-        trades = _simulate(candles, signals, fee_bps, slippage_bps,
-                           start_index=start, end_index=end)
-        output[name] = {"metrics": _metrics(trades), "trades": trades}
+
+    module_names = [
+        "POI1_IDM_SWEEP", "POI2_FIRST_OB_BEYOND_IDM", "POI3_LAST_OB_BEFORE_CHOCH",
+        "POI4_BOS_CHOCH_SWEEP", "ADV_AOB_RETEST", "ADV_MITIGATION_RETEST",
+        "ADV_BREAKER_RETEST", "ADV_REJECTION_RETEST", "ADV_RECLAIM_RETEST",
+    ]
+    by_module = {name: [] for name in module_names}
+    for signal in signals:
+        by_module.setdefault(signal["poi_module"], []).append(signal)
+
+    strategy_results = {}
+    for module, module_signals in sorted(by_module.items()):
+        module_segments = {}
+        for name, (start_index, end_index) in segments.items():
+            trades = _simulate(
+                candles, module_signals, fee_bps, slippage_bps,
+                start_index=start_index, end_index=end_index,
+            )
+            module_segments[name] = {"metrics": _metrics(trades), "trades": trades}
+        strategy_results[module] = {
+            "candidate_signals": len(module_signals),
+            "segments": {
+                name: {"start_index": segments[name][0], "end_index": segments[name][1],
+                       **module_segments[name]["metrics"]}
+                for name in segments
+            },
+            "trades": {name: module_segments[name]["trades"] for name in segments},
+            "fill_audit": audit_signal_fills(candles, module_signals, fee_bps, slippage_bps),
+        }
+
+    # A deterministic, one-position portfolio comparator: if multiple modules
+    # signal on the same candle, keep the most specific POI in the declared order.
+    priority = [
+        "POI1_IDM_SWEEP", "POI4_BOS_CHOCH_SWEEP", "POI2_FIRST_OB_BEYOND_IDM",
+        "POI3_LAST_OB_BEFORE_CHOCH", "ADV_RECLAIM_RETEST", "ADV_BREAKER_RETEST",
+        "ADV_MITIGATION_RETEST", "ADV_REJECTION_RETEST", "ADV_AOB_RETEST",
+    ]
+    rank = {name: i for i, name in enumerate(priority)}
+    selected, seen_indices = [], set()
+    for signal in sorted(signals, key=lambda x: (x["signal_index"], rank.get(x["poi_module"], 999))):
+        if signal["signal_index"] in seen_indices:
+            continue
+        selected.append(signal)
+        seen_indices.add(signal["signal_index"])
+
+    combined = {}
+    for name, (start_index, end_index) in segments.items():
+        trades = _simulate(
+            candles, selected, fee_bps, slippage_bps,
+            start_index=start_index, end_index=end_index,
+        )
+        combined[name] = {"metrics": _metrics(trades), "trades": trades}
+
+    fill_audit = audit_signal_fills(candles, selected, fee_bps, slippage_bps)
+    fee_sensitivity = {}
+    for fee in (2.0, 5.0, 10.0):
+        test_trades = _simulate(
+            candles, selected, fee_bps=fee, slippage_bps=slippage_bps,
+            start_index=val_end, end_index=n,
+        )
+        fee_sensitivity[f"{fee:g}_bps_fee_per_side"] = _metrics(test_trades)
+
     return {
-        "engine": "guardeer_smc_v1_research", "symbol": "BTCUSDT", "timeframe": "15m",
-        "candles": n, "signals": len(signals),
+        "engine": "guardeer_smc_v2_poi_modules",
+        "symbol": "BTCUSDT", "timeframe": "15m", "candles": n,
+        "signals": len(signals), "selected_portfolio_signals": len(selected),
+        "diagnostics": diagnostics,
         "fill_audit": fill_audit,
+        "fee_sensitivity_test_segment": fee_sensitivity,
         "data_start_utc": datetime.fromtimestamp(int(candles[0]["t"]) / 1000, timezone.utc).isoformat(),
         "data_end_utc": datetime.fromtimestamp(int(candles[-1]["close_t"]) / 1000, timezone.utc).isoformat(),
         "fee_bps_per_side": fee_bps, "slippage_bps_per_side": slippage_bps,
-        "entry": "Next 15M candle open after completed signal candle; stop-first same-bar handling.",
-        "max_hold_bars": 96,
-        "segments": {name: {"start_index": a, "end_index": b, **output[name]["metrics"]}
-                     for name, (a, b) in segments.items()},
-        "trades": {name: output[name]["trades"] for name in output},
-        "signal_sample": signals[-100:],
+        "entry": "POI midpoint limit is active after zone creation and fills only on a later retest; sweep POIs execute next 15M open; stop-first same-bar handling.",
+        "max_hold_bars": 96, "minimum_rr": 1.5,
+        "portfolio_selection_priority": priority,
+        "segments": {
+            name: {"start_index": segments[name][0], "end_index": segments[name][1],
+                   **combined[name]["metrics"]}
+            for name in segments
+        },
+        "trades": {name: combined[name]["trades"] for name in segments},
+        "strategies": strategy_results,
+        "signal_sample": selected[-150:],
         "limitations": [
-            "Guardeer-inspired mechanical approximation; not a verbatim recreation of discretionary chart judgement.",
-            "v1 trades only HTF bias + liquidity sweep + CHoCH + overlapping OB/FVG retest.",
-            "Four POI modules are not all independently activated; labels indicate observed setup context.",
-            "Advanced block detectors are research labels, not separate live entry strategies yet.",
-            "15M execution only; 1M/5M entry refinement remains future work.",
-            "Spot OHLCV only; no futures funding, mark price, leverage or liquidation model.",
-            "No parameter optimisation; chronological segments are diagnostics, not proof of edge.",
+            "Guardeer-inspired mechanical approximation; discretionary visual judgement is not fully reproducible from OHLCV.",
+            "Four Lecture 6 POIs are separately detected; each still uses explicit mechanical definitions in SMC_RULEBOOK.md.",
+            "Advanced block candidates are separately evaluated, but Mitigation/Breaker/Reclaim remain mechanical approximations that need full-video visual validation.",
+            "BPR is detected as opposing FVG overlap; volume imbalance and Last Line of Defence are not independent entry triggers in v2.",
+            "15M execution only; 1M/5M lower-timeframe refinement is not yet compared.",
+            "Data is Binance BTCUSDT spot OHLCV; no Delta futures funding, mark price, leverage or liquidation model.",
+            "Costs are deducted from each trade rather than used as a blanket rejection filter; fee sensitivity is reported separately.",
+            "Chronological 60/20/20 segments are diagnostics, not proof of a persistent edge.",
         ],
     }

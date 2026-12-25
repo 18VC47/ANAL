@@ -40,3 +40,30 @@ From trade_engine/:
     python live_scanner.py --once
 
 The scanner writes reports/latest_backtest.json and persists the journal. Scheduled GitHub Actions runs are best-effort, not a guaranteed daemon.
+
+
+## Guardeer-inspired SMC research engine (separate, no live alerts)
+
+The first mechanical SMC research implementation is in \`smc_engine.py\`. Its lecture-to-rule mapping and known approximations are documented in \`SMC_RULEBOOK.md\`.
+
+V1 core setup:
+- Completed UTC Monthly/Weekly/Daily context and a rolling 20-day dealing-range proxy.
+- OHLC/OLHC intraperiod path for completed HTF bars; Daily PDH/PDL sweep-and-reclaim bias.
+- Confirmed three-candle STH/STL pivots, nested ITH/ITL candidates, body-close BOS/CHoCH and first post-break IDM candidates.
+- External/internal liquidity sweep candidate, then same-direction CHoCH.
+- Three-candle FVG and displacement-origin OB/AOB candidate; core entry requires OB/FVG overlap and a later retest.
+- Next-15M-open execution, conservative stop-first handling, fees/slippage and INR P&L examples.
+
+Run the research backtest from \`trade_engine/\`:
+
+    python smc_backtest.py --days 730 --max-candles 80000 --output-dir reports
+
+The GitHub Actions workflow \`smc-research.yml\` runs the full pytest suite and a 730-day BTCUSDT spot research backtest. Reports are uploaded as an Actions artifact. This workflow is research-only: it does not send emails, modify the existing scanner, or place orders.
+
+Important v1 limitations:
+- It is a conservative, mechanical approximation, not a verbatim recreation of every discretionary lecture example.
+- The four Lecture 6 POI modules and advanced block types are not all independent entry strategies yet. See the rulebook for exact coverage and gaps.
+- Execution is 15M only; 1M/5M refinement is not implemented in v1.
+- Research/validation/test segments are chronological diagnostics with fixed rules, not proof of profitability.
+- Data is Binance BTCUSDT spot OHLCV. This is not Delta perpetual validation; funding, mark-price, leverage and liquidation mechanics are excluded.
+- No SMC alerts are enabled by this workflow. A low/negative/insufficient out-of-sample result must remain a failed/insufficient result, not be tuned until it looks profitable.

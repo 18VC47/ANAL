@@ -3,7 +3,7 @@ name: ChartLab Guardeer SMC Research
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, research/guardeer-lecture-rules]
     paths:
       - 'trade_engine/smc_engine.py'
       - 'trade_engine/smc_backtest.py'

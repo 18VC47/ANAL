@@ -681,9 +681,9 @@ def _metrics(trades):
     losses = [t for t in trades if t["net_r"] <= 0]
     win_sum = sum(t["net_r"] for t in wins)
     loss_sum = abs(sum(t["net_r"] for t in losses))
-    fixed_1000_gross = sum(t["fixed_1000_inr"]["gross_pnl_inr"] for t in trades)
-    fixed_1000_fees = sum(t["fixed_1000_inr"]["fees_slippage_inr"] for t in trades)
-    fixed_1000_net = sum(t["fixed_1000_inr"]["net_pnl_inr"] for t in trades)
+    fixed_1000_gross = sum(t.get("fixed_1000_inr", {}).get("gross_pnl_inr", 0.0) for t in trades)
+    fixed_1000_fees = sum(t.get("fixed_1000_inr", {}).get("fees_slippage_inr", 0.0) for t in trades)
+    fixed_1000_net = sum(t.get("fixed_1000_inr", {}).get("net_pnl_inr", 0.0) for t in trades)
     fixed_net = sum(t["fixed_10000_inr"]["net_pnl_inr"] for t in trades)
     risk_model_net = sum(t["risk_100_inr_model"]["net_pnl_inr"] for t in trades)
     equity = peak = 10000.0

@@ -589,7 +589,10 @@ def detect_equal_liquidity_pools(candles, structure, tolerance_bps=5.0, max_sepa
         ordered = sorted(pivots, key=lambda p: p["index"])
         seen = set()
         for left_pos, left in enumerate(ordered):
-            for right in ordered[left_pos + 1:]:
+            # Index range avoids allocating a long tail slice for every pivot.
+            last_pos = min(len(ordered), left_pos + 1 + max_separation)
+            for right_pos in range(left_pos + 1, last_pos):
+                right = ordered[right_pos]
                 if right["index"] - left["index"] > max_separation:
                     break
                 mean_price = (float(left["price"]) + float(right["price"])) / 2
@@ -611,12 +614,15 @@ def _first_external_sweep_choch(candles, structure, sweep, max_wait=32):
     if sweep.get("source") not in ("PDH", "PDL", "EQUAL_HIGH", "EQUAL_LOW"):
         return None
     side = sweep["side"]
+    # confirmed_swings returns pivots in chronological order. Use binary
+    # search rather than sorting/scanning the entire pivot list for each sweep.
     pivots = structure["short_highs"] if side == "LONG" else structure["short_lows"]
-    first = next((p for p in sorted(pivots, key=lambda x: x["index"])
-                  if int(p["index"]) > int(sweep["index"])
-                  and int(p["confirm_index"]) > int(sweep["index"])
-                  and int(p["confirm_index"]) <= int(sweep["index"]) + max_wait), None)
-    if first is None:
+    sweep_index = int(sweep["index"])
+    pivot_pos = bisect_right(pivots, sweep_index, key=lambda p: int(p["index"]))
+    if pivot_pos >= len(pivots):
+        return None
+    first = pivots[pivot_pos]
+    if int(first["confirm_index"]) <= sweep_index or int(first["confirm_index"]) > sweep_index + max_wait:
         return None
     for i in range(int(first["confirm_index"]) + 1, min(len(candles), int(sweep["index"]) + max_wait + 1)):
         close = _v(candles[i], "c")

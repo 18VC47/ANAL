@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
     _last_opposing_block_before_choch, _select_first_fresh_ob_beyond_idm,
+    _zone_fresh_through,
     _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
     _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
     aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
@@ -498,7 +499,8 @@ def test_poi3_finds_last_opposing_block_before_choch_not_only_event_bar_ob():
     assert block is not None
     assert block["kind"] == "AOB"
     assert block["source_index"] == 6
-    assert block["created_index"] == 7
+    assert block["created_index"] == 6
+    assert block["available_index"] == 7
 
 
 def test_bias_context_exposes_causal_fractal_narrative_and_ote_proxy():
@@ -525,3 +527,41 @@ def test_bias_context_exposes_causal_fractal_narrative_and_ote_proxy():
     assert "dealing_range_high" not in latest or latest["dealing_range_high"] >= latest["dealing_range_low"]
     assert latest["ote_proxy_source"] == "20_COMPLETED_DAY_RANGE_NOT_IMPULSE_LEG"
     assert "15m" in context["timeframes"]
+
+
+
+def test_poi3_block_is_consumed_if_it_was_tapped_before_choch_confirmation():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(10)]
+    candles[6] = bar(6, 100.5, 101.0, 98.0, 99.0)  # source opposing candle
+    candles[7] = bar(7, 99.5, 100.2, 98.9, 100.0)  # intervening touch
+    event = {"kind": "CHOCH_UP", "index": 8, "side": "LONG"}
+    block = _last_opposing_block_before_choch(candles, event, [])
+    assert block is not None
+    assert block["created_index"] == 6
+    assert block["available_index"] == 8
+    assert not _zone_fresh_through(candles, block, "LONG", event["index"])
+
+
+def test_simulator_preserves_lecture_context_tags_in_trade_record():
+    candles = [
+        bar(0, 100, 101, 99.5, 100.7),
+        bar(1, 100, 102.8, 99.8, 102.5),
+        bar(2, 102.5, 104, 102, 103.5),
+    ]
+    signal = {
+        "signal_index": 0, "side": "LONG", "entry_mode": "NEXT_OPEN_AFTER_REJECTION",
+        "entry_reference": 100, "confirmation_close": 100.7,
+        "stop": 99, "target": 103,
+        "setup": "TEST", "poi_module": "TEST_POI",
+        "liquidity_source": "PDL", "bias": "BULLISH",
+        "fractal_aligned": True, "narrative_aligned": True,
+        "ote_aligned": False, "lecture_1_11_context_aligned": True,
+        "fractal_trend_signature": "1d:BULLISH|4h:BULLISH",
+    }
+    trades = _simulate(candles, [signal], max_hold=3)
+    assert len(trades) == 1
+    assert trades[0]["fractal_aligned"] is True
+    assert trades[0]["narrative_aligned"] is True
+    assert trades[0]["ote_aligned"] is False
+    assert trades[0]["lecture_1_11_context_aligned"] is True
+    assert trades[0]["fractal_trend_signature"] == "1d:BULLISH|4h:BULLISH"

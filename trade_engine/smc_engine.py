@@ -669,16 +669,24 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
     if execution_label in ("5m", "15m"):
         fractal_frames[execution_label] = candles
 
-    fractal_structures, fractal_maps = {}, {}
+    # Keep only per-execution-bar trend labels. Retaining full pivot/snapshot
+    # objects for every timeframe at once is wasteful on multi-year 5m history.
+    fractal_trend_series = {}
     for label, frame in fractal_frames.items():
         if len(frame) < 5:
             continue
         if frame is candles and execution_structure is not None:
             frame_structure = execution_structure
+            frame_indices = range(len(candles))
         else:
             frame_structure = map_structure(frame)
-        fractal_structures[label] = frame_structure
-        fractal_maps[label] = _mapped(frame, candles)
+            frame_indices = _mapped(frame, candles)
+        snapshots = frame_structure["snapshots"]
+        fractal_trend_series[label] = [
+            snapshots[index]["trend"] if index >= 0 else None
+            for index in frame_indices
+        ]
+        del frame_structure, snapshots
 
     weights = {"1d": 2, "4h": 2, "1h": 1, "30m": 1, "15m": 1}
     contexts = []
@@ -709,12 +717,10 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
         fractal_score = 0
         frame_count = 0
         for label, weight in weights.items():
-            frame_map = fractal_maps.get(label)
-            frame_structure = fractal_structures.get(label)
-            frame_index = frame_map[i] if frame_map is not None else -1
-            if frame_structure is None or frame_index < 0:
+            trends = fractal_trend_series.get(label)
+            trend = trends[i] if trends is not None else None
+            if trend is None:
                 continue
-            trend = frame_structure["snapshots"][frame_index]["trend"]
             frame_trends[label] = trend
             frame_count += 1
             fractal_score += weight * (1 if trend == "BULLISH" else -1 if trend == "BEARISH" else 0)
@@ -1431,8 +1437,12 @@ def _last_opposing_block_before_choch(candles, event, fvg_zones, max_lookback=12
             "kind": "OB" if overlaps else "AOB",
             "side": side, "low": zone["low"], "high": zone["high"],
             "mid": (zone["low"] + zone["high"]) / 2,
-            "created_index": event_index, "source_index": source_index,
-            "structure_event": event["kind"], "fvg_confluence": bool(overlaps),
+            # The block's zone originates at the opposing candle. Keeping
+            # that index lets the retest lifecycle detect any intervening tap
+            # before CHoCH made this the selected POI.
+            "created_index": source_index, "available_index": event_index,
+            "source_index": source_index, "structure_event": event["kind"],
+            "fvg_confluence": bool(overlaps),
             "fvg_zones": overlaps, "rule_status": "last_opposing_candle_before_choch",
         }
     return None
@@ -1915,6 +1925,13 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
             **{k: s[k] for k in ("side", "setup", "poi_module", "liquidity_source", "bias")},
             "block_type": s.get("block_type"),
             "confluences": "|".join(s.get("confluences", [])),
+            **{key: s.get(key) for key in (
+                "fractal_alignment_score", "fractal_frames_available",
+                "fractal_trend_signature", "fractal_aligned",
+                "daily_narrative_side", "daily_narrative_reason", "narrative_aligned",
+                "narrative_destination_type", "narrative_destination_level",
+                "ote_aligned", "ote_proxy_source", "lecture_1_11_context_aligned",
+            )},
             "entry_mode": s.get("entry_mode", "NEXT_OPEN"),
             "entry_time": int(candles[entry_i]["t"]), "exit_time": int(candles[exit_i]["t"]),
             "entry": round(entry, 2), "stop": round(stop, 2), "target": round(target, 2),

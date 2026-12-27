@@ -474,14 +474,14 @@ def test_equal_low_sweep_requires_wick_through_and_close_back():
 
 def test_poi2_selects_fresh_preexisting_ob_beyond_idm_and_skips_consumed_zone():
     candles = [bar(i, 100, 100.5, 99.5, 100) for i in range(10)]
-    # The nearer-to-the-history OB is already consumed before IDM invalidation.
-    candles[4] = bar(4, 97.2, 97.8, 96.2, 97.0)
+    # The nearer OB was tapped and rejected; the next lower OB remains untouched.
+    candles[4] = bar(4, 98.8, 99.2, 98.2, 98.8)
     candles[8] = bar(8, 99.6, 100.0, 99.3, 99.5)
     blocks = [
-        {"kind": "AOB", "side": "LONG", "low": 96.0, "high": 97.0,
-         "created_index": 1, "mid": 96.5, "source_index": 1},
         {"kind": "AOB", "side": "LONG", "low": 98.0, "high": 99.0,
-         "created_index": 2, "mid": 98.5, "source_index": 2},
+         "created_index": 1, "mid": 98.5, "source_index": 1},
+        {"kind": "AOB", "side": "LONG", "low": 96.0, "high": 97.0,
+         "created_index": 2, "mid": 96.5, "source_index": 2},
     ]
     selected = _select_first_fresh_ob_beyond_idm(
         candles, blocks, "LONG", level=100.0, idm_index=6, failed_at=8

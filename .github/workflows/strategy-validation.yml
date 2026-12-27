@@ -108,6 +108,7 @@ jobs:
                           "frozen_rr_threshold": value.get("frozen_rr_threshold"),
                           "selection_reason": value.get("threshold_selection_reason"),
                           "test": value.get("frozen_strategy", {}).get("test"),
+                          "lecture_1_11_ablation": value.get("lecture_1_11_ablation"),
                       }
                       for key, value in data.get("strategies", {}).items()
                   },
@@ -129,6 +130,7 @@ jobs:
                           "frozen_rr_threshold": value.get("frozen_rr_threshold"),
                           "selection_reason": value.get("threshold_selection_reason"),
                           "test": value.get("frozen_strategy", {}).get("test"),
+                          "lecture_1_11_ablation": value.get("lecture_1_11_ablation"),
                       }
                       for key, value in data.get("strategies", {}).items()
                   },

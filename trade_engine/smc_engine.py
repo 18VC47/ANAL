@@ -766,7 +766,6 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
             "4h": h4, "1d": daily, "1w": weekly, "1mo": monthly,
             **{k: v for k, v in fractal_frames.items() if k not in ("4h", "1d", "1w", "1mo")},
         },
-        "fractal_structures": fractal_structures,
     }
 def detect_equal_liquidity_pools(candles, structure, tolerance_bps=5.0, max_separation=256):
     """Detect confirmed EQH/EQL pairs from two independently confirmed swings."""

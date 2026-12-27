@@ -25,6 +25,62 @@ MODULES = (
 )
 THRESHOLDS = (1.0, 1.25, 1.5, 2.0)
 
+ABLATION_VARIANTS = (
+    "FRACTAL_ALIGNED",
+    "DAILY_NARRATIVE_ALIGNED",
+    "PREMIUM_DISCOUNT_ALIGNED",
+    "OTE_DEALING_RANGE_PROXY",
+    "FRACTAL_AND_NARRATIVE",
+    "FOUR_PILLAR_CONTEXT",
+    "FULL_CONTEXT_WITH_PD_OTE",
+)
+
+
+def signal_passes_variant(signal, variant):
+    """Predeclared lecture 1-11 ablations; no thresholds are tuned on validation/test."""
+    if variant == "FRACTAL_ALIGNED":
+        return signal.get("fractal_aligned") is True
+    if variant == "DAILY_NARRATIVE_ALIGNED":
+        return signal.get("narrative_aligned") is True
+    if variant == "PREMIUM_DISCOUNT_ALIGNED":
+        return signal.get("pd_aligned") is True
+    if variant == "OTE_DEALING_RANGE_PROXY":
+        return signal.get("ote_aligned") is True
+    if variant == "FRACTAL_AND_NARRATIVE":
+        return (signal.get("fractal_aligned") is True
+                and signal.get("narrative_aligned") is True)
+    if variant == "FOUR_PILLAR_CONTEXT":
+        return signal.get("lecture_1_11_context_aligned") is True
+    if variant == "FULL_CONTEXT_WITH_PD_OTE":
+        return (
+            signal.get("lecture_1_11_context_aligned") is True
+            and signal.get("pd_aligned") is True
+            and signal.get("ote_aligned") is True
+        )
+    raise ValueError(f"Unknown lecture ablation variant: {variant}")
+
+
+def evaluate_lecture_ablations(candles, signals, selected_threshold, segments,
+                               fee_bps, slippage_bps, max_hold):
+    """Compare predeclared context filters using the module's frozen train-only RR."""
+    results = {}
+    for variant in ABLATION_VARIANTS:
+        filtered = [s for s in signals if signal_passes_variant(s, variant)]
+        segment_results = {}
+        for segment, (start, end) in segments.items():
+            trades = simulate_segment(
+                candles, filtered, start, end, selected_threshold,
+                fee_bps, slippage_bps, max_hold,
+            )
+            segment_results[segment] = summarise_segment(trades)
+        results[variant] = {
+            "signals": len(filtered),
+            "frozen_rr_threshold_from_unfiltered_train": selected_threshold,
+            "segments": segment_results,
+        }
+    return results
+
+
 
 def iso_time(timestamp_ms: int | None) -> str | None:
     if timestamp_ms is None:
@@ -107,6 +163,18 @@ def trade_row(module, segment, variant, trade, fx_rate, account_equity_before=10
         "liquidity_source": trade.get("liquidity_source"),
         "block_type": trade.get("block_type"),
         "confluences": trade.get("confluences"),
+        "fractal_alignment_score": trade.get("fractal_alignment_score"),
+        "fractal_frames_available": trade.get("fractal_frames_available"),
+        "fractal_trend_signature": trade.get("fractal_trend_signature"),
+        "fractal_aligned": trade.get("fractal_aligned"),
+        "daily_narrative_side": trade.get("daily_narrative_side"),
+        "daily_narrative_reason": trade.get("daily_narrative_reason"),
+        "narrative_aligned": trade.get("narrative_aligned"),
+        "narrative_destination_type": trade.get("narrative_destination_type"),
+        "narrative_destination_level": trade.get("narrative_destination_level"),
+        "ote_aligned": trade.get("ote_aligned"),
+        "ote_proxy_source": trade.get("ote_proxy_source"),
+        "lecture_1_11_context_aligned": trade.get("lecture_1_11_context_aligned"),
     }
 
 
@@ -244,6 +312,15 @@ def main():
                 "Static configurable conversion assumption for INR illustrations; "
                 "not historical candle-by-candle FX."
             ),
+            "lecture_1_11_context_ablation": (
+                "Reports independent fractal, daily-narrative, Premium/Discount, OTE-range-proxy, "
+                "and combined context filters. Every ablation reuses the module RR threshold "
+                "selected on unfiltered training signals only; no validation/test tuning."
+            ),
+            "ote_proxy_caveat": (
+                "0.618-0.79 is projected on a rolling 20-completed-day dealing-range proxy, "
+                "not a visually selected impulse leg; its result is an ablation, not an exact OTE claim."
+            ),
             "inr_position_sizing": (
                 "₹1,000 fixed position notional for each trade, additive/no compounding. "
                 "Stop-risk INR is calculated separately from stop distance. ₹1,000 "
@@ -321,6 +398,11 @@ def main():
                 else "baseline_1_5r"
             ] = variant_out
 
+        module_out["lecture_1_11_ablation"] = evaluate_lecture_ablations(
+            candles, module_signals, selected_threshold, segments,
+            args.fee_bps, args.slippage_bps, max_hold,
+        )
+
         # Fee sensitivity is strictly reported on the untouched test period.
         start, end = segments["test"]
         sensitivities = {}
@@ -365,6 +447,7 @@ def main():
                 "selection": data["threshold_selection_reason"],
                 "test": data["frozen_strategy"]["test"],
                 "baseline_test_1_5r": data["baseline_1_5r"]["test"],
+                "lecture_1_11_ablation": data["lecture_1_11_ablation"],
             }
             for module, data in report["strategies"].items()
         },

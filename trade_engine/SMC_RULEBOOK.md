@@ -1,6 +1,6 @@
-# ChartLab SMC Research Rulebook — Guardeer Lectures 1–9
+# ChartLab SMC Research Rulebook — Guardeer Lectures 1–11
 
-Status: v2.1 research specification for `guardeer_smc_v2_1_pd_ablation`.
+Status: Lecture 1–11 research specification for the research-only Guardeer-inspired engine. Earlier v2.1 POI modules remain separate baselines; the new multi-pillar context is evaluated through ablations.
 Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute execution; the Strategy Validation Engine now supports 5-minute execution for LTF POI refinement. This is an explicit mechanical approximation of the supplied lecture transcripts, not a reproduction of every discretionary chart decision or a claim of profitability.
 
 ## Lecture-to-rule mapping
@@ -74,10 +74,26 @@ Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute
 - HTF bias and compatible 4H structure are required for both variants. Premium/Discount is reported as an ablation: raw signals are not hard-gated by PD location; a separate strict subset requires Discount for longs and Premium for shorts.
 - Candle-path examples are hypotheses, not deterministic laws.
 
+### Lecture 10 — Market Narrative, Killzones, CBDR and OTE
+- Maintain two separate narratives: (1) the Daily-chart story and (2) the current dealing-range location (Premium, Equilibrium or Discount).
+- The Daily story asks whether liquidity was taken/reclaimed and whether an imbalance/PDA (FVG, volume imbalance, gap imbalance, OB or related block) was rebalanced. From the completed information, identify the next known liquidity or still-unmitigated PDA destination in the opposite direction.
+- A reaction at a destination is not an entry by itself. Wait for rejection and a lower-timeframe structure change; the speaker also discusses MSS as an additional narrative clue.
+- OTE is the 0.618–0.79 Fibonacci retracement region shown in the lecture. The engine's 20-completed-day dealing-range OTE band is explicitly a proxy, not a reconstruction of the discretionary impulse-leg anchors.
+- Killzones, Asian range and CBDR are retained as session-context concepts. Their exact session boundaries, AM/PM interpretation and timezone must be verified for the traded instrument before using them as a hard filter. This version does not hard-code an unverified Forex session schedule into BTC.
+- Risk/funds discussion is not a signal: position sizing, stop-risk and psychology remain separate execution controls.
+
+### Lecture 11 — Fractal Nature, Bias, Structure and Liquidity
+- Treat Fractal, Bias, Market Structure and Liquidity as interdependent pillars, not four independent entry signals.
+- A swing must stay attached to its own timeframe. The same move can contain one Daily leg, several 4H/1H swings, and many 30M/15M/5M internal swings.
+- Preserve separate STH/STL and ITH/ITL references on each frame. A lower-timeframe break does not automatically invalidate the protected higher-timeframe swing.
+- Read the higher-timeframe context first, then use lower-timeframe structure for execution. Only completed higher-timeframe bars and confirmed pivots are visible to a signal.
+- The engine reports a weighted multi-frame structure score as a context tag; it is not a deterministic market law and is tested separately from raw POI signals.
+- The lecture's four-pillar relationship means a POI should be evaluated with its bias, timeframe/fractal location and liquidity context. No single structure label or sweep is sufficient on its own.
+
 ## Mechanical v2 execution rules
 
-1. Base data is Binance BTCUSDT 15M spot OHLCV. UTC boundaries are used: 4H, Daily, Monday-start Weekly and calendar Monthly. Only completed HTF bars are exposed to the execution context.
-2. Bias score is 2×Monthly direction + 2×Weekly direction + Daily direction. Score >=2 is bullish, <=-2 bearish, otherwise neutral. This weighting is an engineering proxy, not a formula explicitly supplied by Guardeer.
+1. Base data is Binance BTCUSDT 5M or 15M spot OHLCV. UTC boundaries are used for 15M/30M/1H/4H, Daily, Monday-start Weekly and calendar Monthly. Only completed higher-timeframe bars are exposed to the execution context.
+2. Bias score remains 2×Monthly direction + 2×Weekly direction + Daily direction. Score >=2 is bullish, <=-2 bearish, otherwise neutral. The engine additionally reports a separate Fractal structure score from completed 1D/4H/1H/30M/15M swings; both weightings are engineering proxies, not formulas explicitly supplied by Guardeer.
 3. Daily dealing range is the high/low of the latest 20 completed Daily candles. This is a transparent rolling proxy, not a claim to reproduce every liquidity-anchored dealing range example.
 4. POI retest uses the first fresh touch of the block range followed by a directional close beyond its midpoint. A prior touch or close through the far edge consumes/invalidates the block; a later revisit is not treated as a fresh retest. Because rejection is only known at candle close, entry is at the next execution-bar open; no retrospective midpoint fill is credited. IDM and BOS/CHoCH sweep entries also execute at the next execution-bar open. The 5M validation runner scales time windows in hours rather than reusing 15M candle counts.
 5. Stops are beyond the full block or sweep extreme plus 0.10×ATR(14). Targets use the nearest known forward liquidity/range boundary. Minimum planned R:R is 1.5, and actual R:R is rechecked using the next-bar open; gaps that destroy the required R:R are rejected.
@@ -86,17 +102,20 @@ Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute
 8. Each module gets independent Research/Validation/Test metrics. A deterministic one-position portfolio comparator resolves same-candle signal collisions by fixed priority. Chronological 60/20/20 segments are diagnostics, not proof of edge.
 9. No parameters are optimised against the final test segment.
 
-## V2 module IDs
+## Lecture 1–11 module IDs
 - `POI1_IDM_SWEEP`, `POI2_FIRST_OB_BEYOND_IDM`, `POI3_LAST_OB_BEFORE_CHOCH`, `POI4_BOS_CHOCH_SWEEP`, `POI5_EXTERNAL_SWEEP_MSS_RETEST`
 - `ADV_AOB_RETEST`, `ADV_MITIGATION_RETEST`, `ADV_BREAKER_RETEST`, `ADV_REJECTION_RETEST`, `ADV_RECLAIM_RETEST`
-- Each module reports raw and `pd_aligned` signals/trades separately; the portfolio also reports raw and PD-filtered results.
+- Each POI module reports raw results and separate Lecture 1–11 ablations: Fractal-aligned, Daily-Narrative-aligned, Premium/Discount, OTE range proxy, Fractal+Narrative, Four-Pillar context and full context+PD+OTE. Ablations reuse the module's threshold selected from unfiltered training data; no Validation/Test optimisation occurs.
 
 ## Known gaps before live alert activation
 - Validate exact IDM selection, OB grouping and all five POI boundaries against complete visual lecture examples.
 - The external-sweep first-swing CHoCH is a deterministic approximation; verify the exact swing anchor against the lecture chart examples.
 - Verify exact Mitigation and Reclaim candle-selection rules from complete video examples.
 - Verify the exact liquidity-event anchors for Dealing Range and Last Line of Defence.
-- Compare 5M lower-timeframe POI refinement with the original 15M baseline. 1M entry refinement remains untested.
+- Compare the 5M lower-timeframe POI refinement with the 15M baseline. 1M entry refinement remains untested because no 1M source candles are used.
+- Verify exact Killzone/Asian-range/CBDR session boundaries and timezone against the full Lecture 10 video before adding any hard session filters.
+- The OTE band currently uses the 20-day dealing-range proxy; validate the correct impulse-leg anchor and OTE direction before treating it as a true entry model.
+- Recheck the four-pillar context thresholds; the Fractal score is an ablation tag, not a claim that the lecture specifies numerical weights.
 - Validate UTC versus IST/custom daily candle boundaries as a sensitivity study.
 - Extend walk-forward windows and validate realistic execution/cost assumptions. The Strategy Validation Engine now tunes RR thresholds on train data only and reports untouched validation/test segments.
 - Delta perpetuals require a separate data/execution model including funding, mark price, leverage, contract sizing and liquidation. Spot results are not Delta futures validation.

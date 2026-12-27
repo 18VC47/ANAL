@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
+    _last_opposing_block_before_choch, _select_first_fresh_ob_beyond_idm,
     _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
     _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
     aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
@@ -469,3 +470,58 @@ def test_equal_low_sweep_requires_wick_through_and_close_back():
     contexts = [{"bias": "BULLISH", "pdh": 105, "pdl": 99.5} for _ in candles]
     events = detect_liquidity_sweeps(candles, structure, {"contexts": contexts})
     assert any(e["index"] == 7 and e["source"] == "EQUAL_LOW" and e["side"] == "LONG" for e in events)
+
+
+def test_poi2_selects_fresh_preexisting_ob_beyond_idm_and_skips_consumed_zone():
+    candles = [bar(i, 100, 100.5, 99.5, 100) for i in range(10)]
+    # The nearer-to-the-history OB is already consumed before IDM invalidation.
+    candles[4] = bar(4, 97.2, 97.8, 96.2, 97.0)
+    candles[8] = bar(8, 99.6, 100.0, 99.3, 99.5)
+    blocks = [
+        {"kind": "AOB", "side": "LONG", "low": 96.0, "high": 97.0,
+         "created_index": 1, "mid": 96.5, "source_index": 1},
+        {"kind": "AOB", "side": "LONG", "low": 98.0, "high": 99.0,
+         "created_index": 2, "mid": 98.5, "source_index": 2},
+    ]
+    selected = _select_first_fresh_ob_beyond_idm(
+        candles, blocks, "LONG", level=100.0, idm_index=6, failed_at=8
+    )
+    assert selected is blocks[1]
+
+
+def test_poi3_finds_last_opposing_block_before_choch_not_only_event_bar_ob():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(10)]
+    candles[6] = bar(6, 100.5, 101.0, 98.0, 99.0)  # last opposing candle
+    candles[7] = bar(7, 99.0, 103.0, 98.8, 102.5)   # CHoCH displacement
+    event = {"kind": "CHOCH_UP", "index": 7, "side": "LONG"}
+    block = _last_opposing_block_before_choch(candles, event, [])
+    assert block is not None
+    assert block["kind"] == "AOB"
+    assert block["source_index"] == 6
+    assert block["created_index"] == 7
+
+
+def test_bias_context_exposes_causal_fractal_narrative_and_ote_proxy():
+    candles = []
+    previous = 100.0
+    width = 5 * 60 * 1000
+    for i in range(90 * 24 * 12):
+        close = previous + 0.01 + 0.65 * math.sin(i / 17) + 0.25 * math.sin(i / 5)
+        op = previous
+        candles.append(bar(
+            i, op, max(op, close) + 0.12, min(op, close) - 0.12, close,
+            width=width,
+        ))
+        previous = close
+    structure = map_structure(candles)
+    context = build_bias_context(
+        candles, base_minutes=5, execution_structure=structure
+    )
+    latest = context["contexts"][-1]
+    assert latest["fractal_frames_available"] >= 2
+    assert latest["fractal_trend_4h"] != "UNAVAILABLE"
+    assert latest["fractal_trend_1h"] != "UNAVAILABLE"
+    assert latest["daily_narrative_side"] in ("BULLISH", "BEARISH", "NEUTRAL")
+    assert "dealing_range_high" not in latest or latest["dealing_range_high"] >= latest["dealing_range_low"]
+    assert latest["ote_proxy_source"] == "20_COMPLETED_DAY_RANGE_NOT_IMPULSE_LEG"
+    assert "15m" in context["timeframes"]

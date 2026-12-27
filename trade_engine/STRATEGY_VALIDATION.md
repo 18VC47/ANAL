@@ -6,7 +6,7 @@ This workflow independently evaluates Guardeer-inspired POI modules on Binance B
 
 The primary validation chart is **BTCUSDT 5-minute** over approximately two years. The prior 15-minute research run remains available for comparison. Module results are kept separate; they are not blended into a single strategy.
 
-## Modules
+## Modules and Lecture 1–11 context
 
 - POI1 — IDM sweep and reclaim (IFSC-style body close back through the level).
 - POI2 — IDM invalidation followed by the first fresh OB/AOB beyond IDM and its rejection retest.
@@ -14,6 +14,8 @@ The primary validation chart is **BTCUSDT 5-minute** over approximately two year
 - POI4 — sweep/reclaim of a level referenced by BOS/CHoCH structure.
 - POI5 — external PDH/PDL/EQH/EQL sweep, first post-sweep swing break (Lecture 5 CHoCH/MSS exception), then OB/AOB or OB-FVG POI retest.
 - POI HTF-to-LTF refinement — 15-minute OB/AOB/FVG POI tap, first confirmed 5-minute swing break (MSS/CHoCH), then a fresh 5-minute FVG retest with the stop beyond the higher-timeframe POI.
+- Lecture 10 context — daily narrative (liquidity/rebalance plus next known destination), dealing-range Premium/Discount, and a separately reported 0.618–0.79 OTE proxy. Session/Killzone/CBDR windows are not hard-coded until exact timezone and AM/PM interpretation are verified.
+- Lecture 11 context — completed 1D/4H/1H/30M/15M fractal structure snapshots and a weighted alignment score. These are context tags, not standalone entry signals.
 
 The lecture's first four POIs are kept distinct from the Lecture 5 external-liquidity reversal sequence. Advanced block candidates are reported by the SMC research engine but are not substituted for these POI modules.
 
@@ -37,7 +39,20 @@ The chronological candle series is divided once:
 
 Candidate signals are generated once from the full causal candle series at a permissive 1R setup threshold. The training period compares 1.0R, 1.25R, 1.5R and 2.0R execution thresholds. A threshold is selected only when training has at least 30 trades, profit factor above 1.0 and positive expectancy; among eligible thresholds the highest training expectancy wins. Otherwise the 1.5R baseline is retained and labelled as no demonstrated training edge / insufficient sample. The frozen threshold is then reported on validation and test. Test performance is not used to choose the threshold.
 
-Each of POI1, POI2, POI3, POI4, POI5 and the separate HTF-to-LTF refinement module is simulated independently with one open position at a time. The refinement module requires 5-minute execution and is reported as unavailable in the 15-minute comparator. This answers which module is contributing or failing rather than allowing one module to hide another's results.
+Each POI1–POI5 and the separate HTF-to-LTF refinement module are simulated independently with one open position at a time. Per-module Lecture 1–11 context ablations are also reported separately. The refinement module requires 5-minute execution and is reported as unavailable in the 15-minute comparator. This answers which module is contributing or failing rather than allowing one module to hide another's results.
+
+## Lecture 1–11 ablations
+
+For each POI module the report now includes:
+- Fractal-aligned only.
+- Daily-Narrative-aligned only.
+- Premium/Discount-aligned only.
+- OTE 0.618–0.79 on the rolling 20-completed-day range proxy.
+- Fractal + Daily Narrative.
+- Four-Pillar context (the POI signal already supplies its structure/liquidity setup; the filter adds aligned Fractal and Daily Narrative context).
+- Full context + Premium/Discount + OTE proxy.
+
+All ablations reuse the module's RR threshold selected on unfiltered training data only. The added filters are not re-tuned on Validation or the untouched Test segment. Small or zero trade counts are reported as insufficient evidence, not as proof that a concept does not work.
 
 ## Costs and INR examples
 

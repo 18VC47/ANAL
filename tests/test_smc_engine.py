@@ -10,7 +10,8 @@ from smc_engine import (
     _zone_fresh_through, _daily_narrative_destination, _hierarchical_context_tags,
     _index_daily_zone_first_touches,
     _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
-    _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
+    _pd_location_aligned, _price_path_direction, _reverse_direction_signals,
+    _simulate, _zone_confluences,
     aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
     detect_equal_liquidity_pools, detect_fvgs, detect_liquidity_sweeps,
     intermediate_swings, map_structure, run_backtest, validate_candles,
@@ -300,7 +301,10 @@ def test_smc_backtest_returns_chronological_research_segments():
         candles.append(bar(i, op, max(op, close) + 0.18, min(op, close) - 0.18, close))
         previous = close
     report = run_backtest(candles)
-    assert report["engine"] == "guardeer_smc_v2_2_hierarchical_context"
+    assert report["engine"] == "guardeer_smc_v2_3_mtf_direction_diagnostics"
+    assert report["timeframe"] == "15m"
+    assert report["max_hold_hours"] == 24
+    assert set(report["direction_reversal_diagnostic"]["segments"]) == {"research", "validation", "test"}
     assert report["candles"] == len(candles)
     assert set(report["segments"]) == {"research", "validation", "test"}
     assert set(report["hierarchical_context_aligned_segments"]) == {"research", "validation", "test"}
@@ -639,3 +643,47 @@ def test_daily_narrative_preindexed_zone_is_available_until_its_first_touch():
     assert before_touch["kind"] == "FVG"
     assert before_touch["level"] == 90.0
     assert after_touch["kind"] is None
+
+
+def test_direction_reversal_mirrors_stop_target_about_actual_entry():
+    candles = [
+        bar(0, 100, 101, 99, 100),
+        bar(1, 102, 103, 101, 102),  # actual next-open fill, not signal close
+        bar(2, 102, 104, 100, 102),
+    ]
+    signals = [
+        {"signal_index": 0, "side": "LONG", "stop": 98, "target": 108,
+         "setup": "LONG_SETUP", "poi_module": "POI1", "entry_mode": "NEXT_OPEN"},
+        {"signal_index": 0, "side": "SHORT", "stop": 106, "target": 96,
+         "setup": "SHORT_SETUP", "poi_module": "POI4", "entry_mode": "NEXT_OPEN"},
+    ]
+    mirrored, skipped = _reverse_direction_signals(candles, signals)
+    assert skipped == 0
+    assert len(mirrored) == 2
+    inverse_long = next(x for x in mirrored if x["direction_reversed_from"] == "LONG")
+    inverse_short = next(x for x in mirrored if x["direction_reversed_from"] == "SHORT")
+    assert inverse_long["side"] == "SHORT"
+    assert inverse_long["stop"] == 106
+    assert inverse_long["target"] == 96
+    assert inverse_long["planned_rr"] == 2.0
+    assert inverse_short["side"] == "LONG"
+    assert inverse_short["stop"] == 98
+    assert inverse_short["target"] == 108
+    assert inverse_short["planned_rr"] == 2.0
+
+
+def test_5m_backtest_enables_lecture6_15m_poi_to_5m_mss_path():
+    candles = []
+    previous = 100.0
+    for i in range(45 * 288):
+        close = previous + 0.01 + 0.35 * math.sin(i / 91) + 0.12 * math.sin(i / 17)
+        op = previous
+        candles.append(bar(
+            i, op, max(op, close) + 0.18, min(op, close) - 0.18,
+            close, width=5 * 60 * 1000,
+        ))
+        previous = close
+    report = run_backtest(candles)
+    assert report["timeframe"] == "5m"
+    assert report["max_hold_bars"] == 288
+    assert report["diagnostics"]["stage_counts"]["htf_ltf_status"] == "COMPLETED"

@@ -30,6 +30,8 @@ E. Add taker pressure separately.
 F. Add EMA + RVOL; EMA + taker; RVOL + taker; all three only if enough training observations.
 G. Directional and session splits are diagnostics first; only promote a filter if train selection criteria pass and it independently holds on validation and test.
 H. Compare 5M execution against 15M; do not pool samples from different timeframe strategies.
+I. Run a paired opposite-direction diagnostic on the same signal timestamps, mirroring stop/target distances around the actual modeled entry. Treat it as a falsification check, not an automatic strategy flip.
+J. The 5M runner must activate the Lecture 6 15M POI -> first 5M swing MSS -> 5M FVG retest path; keep the 15M baseline in its own report folder.
 
 ## Validation discipline
 - At least two years of completed data where possible, with strict time-ordered 60/20/20 train/validation/test.

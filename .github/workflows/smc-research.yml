@@ -7,6 +7,7 @@ on:
     paths:
       - 'trade_engine/smc_engine.py'
       - 'trade_engine/smc_backtest.py'
+      - 'trade_engine/market_data.py'
       - 'trade_engine/SMC_RULEBOOK.md'
       - 'tests/test_smc_engine.py'
       - 'tests/test_market_data.py'

@@ -46,7 +46,7 @@ jobs:
         env:
           SMC_HISTORY_DAYS: '730'
           SMC_MAX_CANDLES: '80000'
-        run: python smc_backtest.py --days 730 --max-candles 80000 --output-dir reports
+        run: python smc_backtest.py --days 730 --max-candles 80000 --source archive --output-dir reports
 
       - name: Upload SMC research reports
         if: always()

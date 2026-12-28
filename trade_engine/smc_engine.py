@@ -2126,11 +2126,59 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
     }
 
 
-def _segment_results(candles, signals, segments, fee_bps, slippage_bps):
+def _reverse_direction_signals(candles, signals):
+    """Mirror each signal's stop/target around its actual modeled entry.
+
+    This is a diagnostic only: it keeps the original signal time/context and
+    asks what the opposite direction would have done with symmetric risk/reward.
+    It is not a strategy recommendation or an optimisation step.
+    """
+    reversed_signals, skipped = [], 0
+    for signal in signals:
+        index = int(signal["signal_index"])
+        limit_entry = signal.get("entry_mode") == "LIMIT_POI_MID"
+        entry_index = index if limit_entry else index + 1
+        if entry_index >= len(candles):
+            skipped += 1
+            continue
+        entry = float(signal["entry_limit"]) if limit_entry else _v(candles[entry_index], "o")
+        old_stop, old_target = float(signal["stop"]), float(signal["target"])
+        side = signal["side"]
+        if side == "LONG":
+            risk, reward = entry - old_stop, old_target - entry
+            new_side = "SHORT"
+            new_stop, new_target = entry + risk, entry - reward
+        elif side == "SHORT":
+            risk, reward = old_stop - entry, entry - old_target
+            new_side = "LONG"
+            new_stop, new_target = entry - risk, entry + reward
+        else:
+            skipped += 1
+            continue
+        if risk <= 0 or reward <= 0:
+            skipped += 1
+            continue
+        mirrored = {
+            **signal,
+            "side": new_side,
+            "entry_reference": entry,
+            "stop": new_stop,
+            "target": new_target,
+            "planned_rr": round(reward / risk, 3),
+            "direction_reversed": True,
+            "direction_reversed_from": side,
+        }
+        if limit_entry:
+            mirrored["entry_limit"] = entry
+        reversed_signals.append(mirrored)
+    return reversed_signals, skipped
+
+
+def _segment_results(candles, signals, segments, fee_bps, slippage_bps, max_hold=96):
     result = {}
     for name, (start_index, end_index) in segments.items():
         trades = _simulate(
-            candles, signals, fee_bps, slippage_bps,
+            candles, signals, fee_bps, slippage_bps, max_hold=max_hold,
             start_index=start_index, end_index=end_index,
         )
         result[name] = {
@@ -2142,7 +2190,16 @@ def _segment_results(candles, signals, segments, fee_bps, slippage_bps):
 
 def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     validate_candles(candles)
-    signals, diagnostics = find_poi_module_signals(candles)
+    base_minutes = int(round((int(candles[1]["t"]) - int(candles[0]["t"])) / 60000))
+    if base_minutes not in (5, 15):
+        raise ValueError("Guardeer SMC research runner supports 5m or 15m execution")
+    bars_per_15m = 15 // base_minutes
+    sweep_wait_bars = 24 * bars_per_15m
+    retest_wait_bars = 32 * bars_per_15m
+    max_hold_bars = 96 * bars_per_15m  # keep the holding horizon at 24 hours
+    signals, diagnostics = find_poi_module_signals(
+        candles, sweep_wait=sweep_wait_bars, retest_wait=retest_wait_bars
+    )
     n = len(candles)
     train_end, val_end = int(n * 0.60), int(n * 0.80)
     segments = {
@@ -2169,10 +2226,10 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         hierarchy_signals = [
             s for s in module_signals if s.get("parent_timeframe_context_aligned")
         ]
-        raw_segments = _segment_results(candles, module_signals, segments, fee_bps, slippage_bps)
-        pd_segments = _segment_results(candles, pd_signals, segments, fee_bps, slippage_bps)
+        raw_segments = _segment_results(candles, module_signals, segments, fee_bps, slippage_bps, max_hold_bars)
+        pd_segments = _segment_results(candles, pd_signals, segments, fee_bps, slippage_bps, max_hold_bars)
         hierarchy_segments = _segment_results(
-            candles, hierarchy_signals, segments, fee_bps, slippage_bps
+            candles, hierarchy_signals, segments, fee_bps, slippage_bps, max_hold_bars
         )
         strategy_results[module] = {
             "candidate_signals": len(module_signals),
@@ -2219,10 +2276,17 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     hierarchy_selected = arbitrate([
         s for s in signals if s.get("parent_timeframe_context_aligned")
     ])
-    combined = _segment_results(candles, selected, segments, fee_bps, slippage_bps)
-    pd_combined = _segment_results(candles, pd_selected, segments, fee_bps, slippage_bps)
+    combined = _segment_results(candles, selected, segments, fee_bps, slippage_bps, max_hold_bars)
+    pd_combined = _segment_results(candles, pd_selected, segments, fee_bps, slippage_bps, max_hold_bars)
     hierarchy_combined = _segment_results(
-        candles, hierarchy_selected, segments, fee_bps, slippage_bps
+        candles, hierarchy_selected, segments, fee_bps, slippage_bps, max_hold_bars
+    )
+
+    # Direction-reversal diagnostic: same signal timestamps and costs, but
+    # stops/targets are mirrored around the actual modeled entry price.
+    reversed_selected, reversed_skipped = _reverse_direction_signals(candles, selected)
+    reversed_combined = _segment_results(
+        candles, reversed_selected, segments, fee_bps, slippage_bps, max_hold_bars
     )
 
     fee_sensitivity = {}
@@ -2230,16 +2294,17 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     for fee in (2.0, 5.0, 10.0):
         fee_sensitivity[f"{fee:g}_bps_fee_per_side"] = _metrics(_simulate(
             candles, selected, fee_bps=fee, slippage_bps=slippage_bps,
-            start_index=val_end, end_index=n,
+            max_hold=max_hold_bars, start_index=val_end, end_index=n,
         ))
         pd_fee_sensitivity[f"{fee:g}_bps_fee_per_side"] = _metrics(_simulate(
             candles, pd_selected, fee_bps=fee, slippage_bps=slippage_bps,
-            start_index=val_end, end_index=n,
+            max_hold=max_hold_bars, start_index=val_end, end_index=n,
         ))
 
     return {
-        "engine": "guardeer_smc_v2_2_hierarchical_context",
-        "symbol": "BTCUSDT", "timeframe": "15m", "candles": n,
+        "engine": "guardeer_smc_v2_3_mtf_direction_diagnostics",
+        "symbol": "BTCUSDT", "timeframe": f"{base_minutes}m", "execution_minutes": base_minutes,
+        "candles": n,
         "signals": len(signals), "selected_portfolio_signals": len(selected),
         "pd_aligned_signals": sum(1 for s in signals if s.get("pd_aligned")),
         "pd_filtered_portfolio_signals": len(pd_selected),
@@ -2258,8 +2323,12 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "data_start_utc": datetime.fromtimestamp(int(candles[0]["t"]) / 1000, timezone.utc).isoformat(),
         "data_end_utc": datetime.fromtimestamp(int(candles[-1]["close_t"]) / 1000, timezone.utc).isoformat(),
         "fee_bps_per_side": fee_bps, "slippage_bps_per_side": slippage_bps,
-        "entry": "POI retest/rejection is confirmed at candle close and executes at the next 15M open; no retrospective midpoint fill. Sweep POIs also execute next 15M open; stop-first same-bar handling.",
-        "max_hold_bars": 96, "minimum_rr": 1.5,
+        "entry": (
+            f"POI retest/rejection is confirmed at candle close and executes at the next {base_minutes}M open; "
+            "no retrospective midpoint fill. Sweep POIs also execute next execution-bar open; "
+            "the 5M variant additionally evaluates the 15M POI -> first 5M swing MSS -> 5M FVG retest."
+        ),
+        "max_hold_bars": max_hold_bars, "max_hold_hours": 24, "minimum_rr": 1.5,
         "portfolio_selection_priority": priority,
         "segments": {
             name: {k: v for k, v in combined[name].items() if k != "trade_records"}
@@ -2278,6 +2347,18 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "hierarchical_context_aligned_trades": {
             name: hierarchy_combined[name]["trade_records"] for name in segments
         },
+        "direction_reversal_diagnostic": {
+            "signals": len(reversed_selected),
+            "skipped_invalid_mirrors": reversed_skipped,
+            "segments": {
+                name: {k: v for k, v in reversed_combined[name].items() if k != "trade_records"}
+                for name in segments
+            },
+            "trades": {
+                name: reversed_combined[name]["trade_records"] for name in segments
+            },
+            "method": "same selected signal timestamps; side flipped; stop/target distances mirrored around actual next-open or limit entry; same fees, slippage and stop-first rules",
+        },
         "strategies": strategy_results,
         "signal_sample": selected[-150:],
         "limitations": [
@@ -2287,7 +2368,8 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
             "Lecture 11 parent-timeframe alignment is a separate ablation; lower-timeframe counter-trend labels are recorded as nested pullback context, not automatic HTF reversals.",
             "Mitigation/Breaker/Reclaim are mechanical approximations that need full-video visual validation.",
             "EQH/EQL pools require two confirmed near-equal swings; external PDH/PDL/EQH/EQL sweeps can trigger the Lecture 5 first-swing CHoCH module. BPR is opposing-FVG overlap; volume imbalance and Last Line of Defence remain contextual.",
-            "15M execution only; 1M/5M lower-timeframe refinement is not yet compared.",
+            "5M and 15M executions are compared as separate timeframe runs; the 5M run enables the 15M POI -> 5M first-swing MSS -> 5M FVG retest model. 1M refinement remains untested.",
+            "The direction-reversal result is a diagnostic only: it mirrors the original trade geometry and does not establish that contrarian trading is an independent strategy.",
             "Binance BTCUSDT spot OHLCV only; no Delta futures funding, mark price, leverage or liquidation model.",
             "Costs are deducted from each trade and fee sensitivity is reported separately.",
             "Chronological 60/20/20 segments are diagnostics, not proof of a persistent edge.",

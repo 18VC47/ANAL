@@ -998,3 +998,294 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 "planned_rr": round(planned_rr, 4),
                 "poi_module": zone["kind"], "poi_tf": zone["source_tf"],
                 "poi_zone": [poi_low, poi_high], "entry_zone": list(entry_zone),
+                "poi_created_index": zone["created_index"],
+                "poi_source_start_index": zone["source_start_index"],
+                "touch_index": touch_index, "mss_15m_index": mss["index"],
+                "mss_15m_swing_index": mss["swing_index"], "fvg_5m_index": fvg_index,
+                "ema25_50_aligned": ema_long if side == "LONG" else ema_short,
+                "ema_stack_and_price_aligned": (
+                    ema_price_long if side == "LONG" else ema_price_short
+                ),
+                "ema_1h_aligned": (
+                    h1_ema25[h1i] is not None and h1_ema50[h1i] is not None
+                    and ((h1_ema25[h1i] > h1_ema50[h1i]) if side == "LONG"
+                         else (h1_ema25[h1i] < h1_ema50[h1i]))
+                ),
+                "rvol_5m": round(rvol, 4) if rvol is not None else None,
+                "volume_aligned": rvol is not None and rvol >= 1.2,
+                "volume_aligned_1_0": rvol is not None and rvol >= 1.0,
+                "volume_aligned_1_5": rvol is not None and rvol >= 1.5,
+                "volume_aligned_2_0": rvol is not None and rvol >= 2.0,
+                "liquidity_sweep_source": next(
+                    (sweep_sources[k] for k in range(touch_index, max(-1, touch_index - 37), -1)
+                     if sweep_sources[k] is not None), None
+                ),
+                "volume_imbalance_confluence": bool(zone.get("volume_imbalance_confluence")),
+                "bpr_confluence": bool(zone.get("bpr_confluence")),
+                "utc_hour": utc_hour[i],
+                "daily_path_direction": d1dir,
+                "weekly_path_direction": w1dir,
+                "monthly_path_direction": modir,
+                "daily_aligned": d1dir == (1 if side == "LONG" else -1),
+                "macro_time_price_aligned": open_price_aligned,
+                "current_daily_open": day_open[i],
+                "current_weekly_open": week_open[i],
+                "current_monthly_open": month_open[i],
+                "ote_4h_range_aligned": ote_aligned,
+                "ote_4h_range_low": round(ote_low, 2),
+                "ote_4h_range_high": round(ote_high, 2),
+                "h4_dealing_range_low": round(low_range, 2),
+                "h4_dealing_range_high": round(high_range, 2),
+                "h4_trend": structure4h["snapshots"][h4i]["trend"],
+                "h1_trend": structure1h["snapshots"][h1i]["trend"] if h1i >= 0 else "NEUTRAL",
+                "m30_trend": m30_trend,
+                "m30_aligned": m30_aligned,
+            })
+            diagnostics["signals"] += 1
+            break
+
+    diagnostics.update({
+        "status": "COMPLETED",
+        "candles_5m": len(candles5), "candles_15m": len(candles15),
+        "candles_30m": len(candles30m), "candles_1h": len(candles1h),
+        "candles_4h": len(candles4h),
+        "candles_1d": len(candles1d), "candles_1w": len(candles1w),
+        "candles_1mo": len(candles1mo),
+        "zones_4h_1h": len(zones), "fvg_5m": len(fvgs5),
+        "ob_1h": len(obs1h), "aob_1h": sum(x["kind"] == "AOB" for x in obs1h),
+        "ob_4h": len(obs4h), "aob_4h": sum(x["kind"] == "AOB" for x in obs4h),
+        "bpr_1h": len(bpr1h), "bpr_4h": len(bpr4h),
+        "volume_imbalance_1h": len(vi1h), "volume_imbalance_4h": len(vi4h),
+        "liquidity_sweeps_long": sum(long_sweep_flags),
+        "liquidity_sweeps_short": sum(short_sweep_flags),
+    })
+    return signals, dict(diagnostics)
+
+
+def simulate(candles: list[dict], signals: list[dict], start: int, end: int,
+             fee_bps: float = 5.0, slippage_bps: float = 2.0,
+             max_hold: int = 288) -> list[dict]:
+    """One-position simulator: signal at close, next-open entry, stop-first tie."""
+    by_index = {}
+    for signal in sorted(signals, key=lambda x: (-float(x["planned_rr"]), x["signal_index"])):
+        by_index.setdefault(int(signal["signal_index"]), signal)
+    cost_rate = 2.0 * (fee_bps + slippage_bps) / 10_000.0
+    trades = []
+    i = max(0, start)
+    end = min(len(candles), end)
+    while i < end - 2:
+        signal = by_index.get(i)
+        if not signal:
+            i += 1
+            continue
+        entry_i = i + 1
+        if entry_i + max_hold >= end:
+            i += 1
+            continue  # do not truncate a trade at a train/validation/test boundary
+        side = signal["side"]
+        entry = _v(candles[entry_i], "o")
+        stop, target = float(signal["stop"]), float(signal["target"])
+        risk = entry - stop if side == "LONG" else stop - entry
+        reward = target - entry if side == "LONG" else entry - target
+        if risk <= 0 or reward <= 0 or reward / risk < 1.5:
+            i += 1
+            continue
+        exit_price, exit_i, outcome = _v(candles[min(end - 1, entry_i + max_hold)], "c"), min(
+            end - 1, entry_i + max_hold
+        ), "TIME"
+        for j in range(entry_i, min(end, entry_i + max_hold + 1)):
+            bar = candles[j]
+            opening = _v(bar, "o")
+            stop_hit = _v(bar, "l") <= stop if side == "LONG" else _v(bar, "h") >= stop
+            target_hit = _v(bar, "h") >= target if side == "LONG" else _v(bar, "l") <= target
+            if stop_hit:
+                exit_price = min(opening, stop) if side == "LONG" else max(opening, stop)
+                exit_i, outcome = j, "LOSS"
+                break
+            if target_hit:
+                exit_price, exit_i, outcome = target, j, "WIN"
+                break
+        direction = 1 if side == "LONG" else -1
+        gross_return = direction * (exit_price - entry) / entry
+        net_return = gross_return - cost_rate
+        net_r = (direction * (exit_price - entry) / risk) - (cost_rate * entry / risk)
+        stop_distance_pct = risk / entry
+        notional_for_100_risk = 100.0 / stop_distance_pct if stop_distance_pct > 0 else 0.0
+        trades.append({
+            **signal, "entry_i": entry_i, "exit_i": exit_i,
+            "entry": entry, "exit": exit_price, "outcome": outcome,
+            "gross_return_pct": gross_return * 100,
+            "fees_slippage_pct": cost_rate * 100,
+            "net_return_pct": net_return * 100,
+            "gross_r": direction * (exit_price - entry) / risk,
+            "net_r": net_r,
+            "gross_pnl_1000": 1000 * gross_return,
+            "costs_1000": 1000 * cost_rate,
+            "net_pnl_1000": 1000 * net_return,
+            "net_pnl_10000": 10000 * net_return,
+            "risk_inr_at_1000_notional": 1000 * risk / entry,
+            "stop_distance_pct": stop_distance_pct * 100.0,
+            "position_notional_for_100_inr_risk": notional_for_100_risk,
+            "net_pnl_for_100_inr_risk": notional_for_100_risk * net_return,
+        })
+        i = exit_i + 1
+    return trades
+
+
+def summarise(trades: list[dict], initial_equity: float = 1000.0) -> dict:
+    wins = [t for t in trades if t["net_return_pct"] > 0]
+    losses = [t for t in trades if t["net_return_pct"] <= 0]
+    gross_profit = sum(t["net_pnl_1000"] for t in wins)
+    gross_loss = abs(sum(t["net_pnl_1000"] for t in losses))
+    pf = gross_profit / gross_loss if gross_loss else None
+    equity = float(initial_equity)
+    peak = equity
+    max_dd = 0.0
+    for trade in trades:
+        equity *= max(0.0, 1 + trade["net_return_pct"] / 100.0)
+        peak = max(peak, equity)
+        if peak:
+            max_dd = max(max_dd, (peak - equity) / peak)
+    net = sum(t["net_pnl_1000"] for t in trades)
+    costs = sum(t["costs_1000"] for t in trades)
+    return {
+        "trades": len(trades), "wins": len(wins), "losses": len(losses),
+        "win_rate_pct": round(100 * len(wins) / len(trades), 2) if trades else 0.0,
+        "profit_factor": round(pf, 4) if pf is not None else None,
+        "expectancy_r": round(sum(t["net_r"] for t in trades) / len(trades), 4) if trades else None,
+        "fixed_1000_gross_pnl_inr": round(sum(t["gross_pnl_1000"] for t in trades), 2),
+        "fixed_1000_fees_slippage_inr": round(costs, 2),
+        "risk_100_inr_sized_net_pnl_inr": round(sum(t.get("net_pnl_for_100_inr_risk", 0.0) for t in trades), 2),
+        "fixed_1000_net_pnl_inr": round(net, 2),
+        "fixed_10000_net_pnl_inr": round(10 * net, 2),
+        "compounded_1000_start_inr": round(initial_equity, 2),
+        "compounded_1000_end_inr": round(equity, 2),
+        "compounded_1000_net_pnl_inr": round(equity - initial_equity, 2),
+        "compounded_return_pct": round((equity / initial_equity - 1) * 100, 3) if initial_equity else 0,
+        "max_drawdown_pct": round(max_dd * 100, 3),
+        "return_method": "Fixed ₹1,000/₹10,000 position notionals are additive; ₹1,000 account is fully deployed unlevered per trade and compounds sequentially. Position notional is not capital-at-risk.",
+    }
+
+
+
+
+def _select_filter_variant_on_train(results: dict, minimum_trades: int = 30) -> dict:
+    """Choose one predeclared filter using TRAIN only; never inspect validation/test."""
+    eligible = []
+    for name, data in results.items():
+        train = data["segments"]["train"]
+        pf = train["profit_factor"]
+        expectancy = train["expectancy_r"]
+        if (train["trades"] >= minimum_trades and pf is not None
+                and pf > 1.0 and expectancy is not None and expectancy > 0):
+            eligible.append((float(expectancy), float(pf), name))
+    if not eligible:
+        return {
+            "selected_variant": None,
+            "reason": "NO_TRAIN_VARIANT_PASSED_MINIMUM_SAMPLE_PF_AND_EXPECTANCY_GATES",
+            "minimum_train_trades": minimum_trades,
+        }
+    expectancy, profit_factor, name = max(eligible)
+    return {
+        "selected_variant": name,
+        "reason": "TRAIN_ONLY_EDGE_GATE_PASSED",
+        "minimum_train_trades": minimum_trades,
+        "train_expectancy_r": expectancy,
+        "train_profit_factor": profit_factor,
+    }
+
+
+def build_walk_forward_report(candles: list[dict], signals: list[dict],
+                              fee_bps: float = 5.0, slippage_bps: float = 2.0) -> dict:
+    """Fixed chronological 60/20/20 split; filters are declared before test."""
+    n = len(candles)
+    train_end, validation_end = int(n * .60), int(n * .80)
+    segments = {
+        "train": (0, train_end),
+        "validation": (train_end, validation_end),
+        "test": (validation_end, n),
+    }
+    variants = {
+        "SMC_BASE": lambda s: True,
+        "EMA_1H_25_50": lambda s: s.get("ema_1h_aligned") is True,
+        "EMA_4H_AND_1H_25_50": lambda s: s.get("ema25_50_aligned") is True,
+        "EMA_4H_1H_STACK_AND_PRICE": lambda s: s.get("ema_stack_and_price_aligned") is True,
+        "RVOL_1_0": lambda s: s.get("volume_aligned_1_0") is True,
+        "RVOL_1_2": lambda s: s.get("volume_aligned") is True,
+        "RVOL_1_5": lambda s: s.get("volume_aligned_1_5") is True,
+        "RVOL_2_0": lambda s: s.get("volume_aligned_2_0") is True,
+        "EMA_1H_PLUS_RVOL": lambda s: s.get("ema_1h_aligned") is True and s.get("volume_aligned") is True,
+        "EMA_4H_1H_PLUS_RVOL": lambda s: s.get("ema25_50_aligned") is True and s.get("volume_aligned") is True,
+        "EMA_STACK_PRICE_PLUS_RVOL": lambda s: (
+            s.get("ema_stack_and_price_aligned") is True and s.get("volume_aligned") is True
+        ),
+        "M30_STRUCTURE_ALIGNED": lambda s: s.get("m30_aligned") is True,
+        "DAILY_PATH_ALIGNMENT": lambda s: s.get("daily_aligned") is True,
+        "TIME_PRICE_MACRO_ALIGNMENT": lambda s: s.get("macro_time_price_aligned") is True,
+        "OTE_618_79_OF_ACTIVE_4H_RANGE": lambda s: s.get("ote_4h_range_aligned") is True,
+        "EMA_PLUS_VOLUME_PLUS_TIME_PRICE": lambda s: (
+            s.get("ema25_50_aligned") is True
+            and s.get("volume_aligned") is True
+            and s.get("macro_time_price_aligned") is True
+        ),
+    }
+    results = {}
+    for name, predicate in variants.items():
+        selected = [s for s in signals if predicate(s)]
+        segment_metrics = {}
+        for segment, (start, end) in segments.items():
+            trades = simulate(candles, selected, start, end, fee_bps, slippage_bps)
+            summary = summarise(trades)
+            summary["trade_records"] = trades
+            segment_metrics[segment] = summary
+        results[name] = {
+            "candidate_signals": len(selected),
+            "segments": segment_metrics,
+        }
+    fee_sensitivity = {}
+    for fee in (2.0, 5.0, 10.0):
+        trades = simulate(candles, signals, *segments["test"], fee_bps=fee, slippage_bps=slippage_bps)
+        fee_sensitivity[f"{fee:g}_bps_per_side"] = summarise(trades)
+    # Select a single filter variant only on TRAIN. Validation and test remain untouched.
+    selection = _select_filter_variant_on_train(results, minimum_trades=30)
+    selected_variant = selection["selected_variant"]
+    selection["validation"] = (
+        results[selected_variant]["segments"]["validation"] if selected_variant else None
+    )
+    selection["test"] = (
+        results[selected_variant]["segments"]["test"] if selected_variant else None
+    )
+    test_start, test_end = segments["test"]
+    base_test_trades = simulate(candles, signals, test_start, test_end, fee_bps, slippage_bps)
+    hourly_profile = {}
+    for hour in range(24):
+        hour_trades = [trade for trade in base_test_trades if int(trade.get("utc_hour", -1)) == hour]
+        hourly_profile[f"{hour:02d}:00_UTC"] = summarise(hour_trades)
+    return {
+        "engine": "chartlab_guardeer_lectures_1_11_v2",
+        "symbol": "BTCUSDT", "timeframe": "5m",
+        "candles": n, "start_utc_ms": int(candles[0]["t"]),
+        "end_utc_ms": int(candles[-1]["close_t"]),
+        "split": {k: {"start_index": v[0], "end_index": v[1]} for k, v in segments.items()},
+        "assumptions": {
+            "fees_bps_per_side": fee_bps, "slippage_bps_per_side": slippage_bps,
+            "fixed_RR_gate": 1.5, "max_holding_bars": 288,
+            "timeframes": "Monthly/weekly/daily time-price context; 4H bias/dealing range and 4H/1H POI (1H POI midpoint must sit inside active 4H range); 30m structure is a separate ablation; 15m first post-touch MSS; 5m FVG retest; 1H and 4H EMA context",
+            "volume_filter": "5m volume / trailing 20-bar mean >= 1.2; user-requested extension, not a lecture rule",
+            "ema_filter": "completed 1H and 4H EMA25/EMA50 alignment; user-requested extension, not a lecture rule",
+            "limitations": [
+                "OHLCV volume is not order-book data, participant identity, or true institutional order flow.",
+                "The transcripts do not fully define the advanced mitigation/breaker/rejection/reclaim block mechanics; those are not used as standalone signals in v2.",
+                "Lecture 7 transcript is truncated after its advanced-OB explanation; only rules visible in the supplied transcript are encoded.",
+                "1m execution is unavailable in the fetched dataset; v2 uses 5m execution.",
+                "OHLCV model uses candle-level fills and stop-first handling when stop and target are touched in the same bar.",
+                "Short trades are linear exposure simulations and are not executable as ordinary spot buys; borrowing/perpetual funding, liquidation and borrow constraints are excluded.",
+                "₹100 risk-budget sizing is theoretical from planned stop distance; gap-through stops can lose more than the planned budget.",
+            ],
+        },
+        "signals": len(signals),
+        "train_only_filter_selection": selection,
+        "strategies": results,
+        "test_fee_sensitivity": fee_sensitivity,
+        "base_strategy_test_by_utc_hour": hourly_profile,
+    }

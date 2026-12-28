@@ -73,6 +73,13 @@ def main():
         "liquidity_source", "bias", "entry_mode", "entry_time", "exit_time",
         "external_sweep_index", "external_pool", "external_pool_level",
         "mss_index", "mss_swing_index", "block_source_start_index",
+        "htf_poi_type", "htf_poi_created_index", "htf_poi_source_index",
+        "htf_poi_touch_index", "ltf_mss_index", "ltf_mss_swing_index",
+        "ltf_fvg_created_index", "idm_index", "idm_level", "sweep_index",
+        "zone_created_index", "zone_source_index",
+        "daily_narrative_side", "narrative_aligned", "parent_timeframe_context_aligned",
+        "hierarchical_context_state", "hierarchy_countertrend_frames",
+        "fractal_trend_signature", "ote_aligned",
         "entry", "stop", "target", "exit", "outcome", "gross_r", "net_r",
         "entry_rr", "net_return_pct",
     ]

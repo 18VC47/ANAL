@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Walk-forward research validation for Guardeer Lectures 1-11 strategy v2."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from market_data import fetch_history
+from guardeer_v2 import generate_signals, build_walk_forward_report
+
+
+def iso(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--days", type=int, default=730)
+    parser.add_argument("--max-candles", type=int, default=220000)
+    parser.add_argument("--fee-bps", type=float, default=5.0)
+    parser.add_argument("--slippage-bps", type=float, default=2.0)
+    parser.add_argument("--output-dir", default="reports/guardeer_v2")
+    args = parser.parse_args()
+
+    candles = fetch_history("5m", days=args.days, max_candles=args.max_candles)
+    if len(candles) < 5000:
+        raise RuntimeError(f"Only {len(candles)} completed 5m candles retrieved")
+    signals, diagnostics = generate_signals(candles)
+    report = build_walk_forward_report(
+        candles, signals, fee_bps=args.fee_bps, slippage_bps=args.slippage_bps
+    )
+    report["start_utc"] = iso(candles[0]["t"])
+    report["end_utc"] = iso(candles[-1]["close_t"])
+    report["diagnostics"] = diagnostics
+    report["data_quality"] = {
+        "candles": len(candles),
+        "missing_5m_bars": sum(
+            1 for a, b in zip(candles, candles[1:])
+            if int(b["t"]) - int(a["t"]) != 5 * 60 * 1000
+        ),
+        "source": "Binance public BTCUSDT spot klines (OHLCV)",
+    }
+
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    report_path = out / "guardeer_v2_report.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    signal_path = out / "guardeer_v2_signals.csv"
+    signal_fields = [
+        "signal_index", "side", "poi_module", "poi_tf", "poi_created_index",
+        "touch_index", "mss_15m_index", "fvg_5m_index", "planned_rr",
+        "ema_1h_aligned", "ema25_50_aligned", "ema_stack_and_price_aligned",
+        "rvol_5m", "volume_aligned", "volume_aligned_1_0",
+        "volume_aligned_1_5", "volume_aligned_2_0",
+        "liquidity_sweep_source", "volume_imbalance_confluence", "bpr_confluence",
+        "daily_aligned", "macro_time_price_aligned", "ote_4h_range_aligned",
+        "h4_dealing_range_low", "h4_dealing_range_high", "utc_hour",
+        "h4_trend", "h1_trend", "m30_trend", "m30_aligned",
+    ]
+    with signal_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=signal_fields, extrasaction="ignore")
+        writer.writeheader()
+        for s in signals:
+            writer.writerow(s)
+
+    trades_path = out / "guardeer_v2_test_trades.csv"
+    with trades_path.open("w", newline="", encoding="utf-8") as f:
+        fields = [
+            "variant", "entry_time_utc", "exit_time_utc", "side", "poi_module",
+            "poi_tf", "entry", "stop", "target", "exit", "outcome",
+            "gross_pnl_1000", "costs_1000", "net_pnl_1000", "net_pnl_10000",
+            "risk_inr_at_1000_notional", "stop_distance_pct",
+            "position_notional_for_100_inr_risk", "net_pnl_for_100_inr_risk",
+            "net_r", "rvol_5m", "utc_hour",
+            "ema_1h_aligned", "ema25_50_aligned", "ema_stack_and_price_aligned",
+            "liquidity_sweep_source", "m30_trend", "m30_aligned",
+        ]
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        test_start = report["split"]["test"]["start_index"]
+        test_end = report["split"]["test"]["end_index"]
+        for variant, variant_data in report["strategies"].items():
+            for trade in variant_data["segments"]["test"]["trade_records"]:
+                row = {
+                    "variant": variant,
+                    "entry_time_utc": iso(candles[trade["entry_i"]]["t"]),
+                    "exit_time_utc": iso(candles[trade["exit_i"]]["t"]),
+                    **trade,
+                }
+                writer.writerow(row)
+
+    print("GUARDEER_V2_SUMMARY=" + json.dumps({
+        "report": str(report_path),
+        "signals_csv": str(signal_path),
+        "test_trades_csv": str(trades_path),
+        "candles": len(candles),
+        "diagnostics": diagnostics,
+        "test": {
+            name: data["segments"]["test"] | {"trade_records": f"{len(data['segments']['test']['trade_records'])} rows"}
+            for name, data in report["strategies"].items()
+        },
+        "fee_sensitivity": report["test_fee_sensitivity"],
+    }))
+
+
+if __name__ == "__main__":
+    main()

@@ -78,22 +78,25 @@ Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute
 - Maintain two separate narratives: (1) the Daily-chart story and (2) the current dealing-range location (Premium, Equilibrium or Discount).
 - The Daily story asks whether liquidity was taken/reclaimed and whether an imbalance/PDA (FVG, volume imbalance, gap imbalance, OB or related block) was rebalanced. From the completed information, identify the next known liquidity or still-unmitigated PDA destination in the opposite direction.
 - A reaction at a destination is not an entry by itself. Wait for rejection and a lower-timeframe structure change; the speaker also discusses MSS as an additional narrative clue.
-- OTE is the 0.618–0.79 Fibonacci retracement region shown in the lecture. The engine's 20-completed-day dealing-range OTE band is explicitly a proxy, not a reconstruction of the discretionary impulse-leg anchors.
-- Killzones, Asian range and CBDR are retained as session-context concepts. Their exact session boundaries, AM/PM interpretation and timezone must be verified for the traded instrument before using them as a hard filter. This version does not hard-code an unverified Forex session schedule into BTC.
+- OTE is shown with Fibonacci retracement levels 0.618, 0.705 and 0.79; 0.5 is the dealing-range equilibrium reference. These levels require a correctly selected impulse leg. The engine's 20-completed-day dealing-range OTE band is only a proxy, not the lecture's discretionary impulse-leg OTE.
+- The daily narrative is a price-action story: record the prior liquidity action and the current dealing-range location separately. Do not treat a nearby POI as the final destination automatically; the lecturer describes POIs as way-points within a larger liquidity journey.
+- The lecture introduces the 3B daily-bias framework, but the available L10 PDF stops at 30 minutes and its online transcript source is an AI-generated summary with inconsistent time/acronym details. B1/B2/B3 wording and exact decision sequence therefore remain qualitative and are not hard-coded.
+- Killzones, Asian range and CBDR are session-context concepts. The video examples use a New York-time chart and the lecture slide displays a 3:30–8 entry window; a secondary AI summary reports a 2–8 PM CBDR range. Because these are instrument/timezone-specific and the available sources do not reconcile the exact AM/PM/DST convention, this version does not hard-code them as BTC filters.
 - Risk/funds discussion is not a signal: position sizing, stop-risk and psychology remain separate execution controls.
 
 ### Lecture 11 — Fractal Nature, Bias, Structure and Liquidity
 - Treat Fractal, Bias, Market Structure and Liquidity as interdependent pillars, not four independent entry signals.
-- A swing must stay attached to its own timeframe. The same move can contain one Daily leg, several 4H/1H swings, and many 30M/15M/5M internal swings.
-- Preserve separate STH/STL and ITH/ITL references on each frame. A lower-timeframe break does not automatically invalidate the protected higher-timeframe swing.
-- Read the higher-timeframe context first, then use lower-timeframe structure for execution. Only completed higher-timeframe bars and confirmed pivots are visible to a signal.
-- The engine reports a weighted multi-frame structure score as a context tag; it is not a deterministic market law and is tested separately from raw POI signals.
-- The lecture's four-pillar relationship means a POI should be evaluated with its bias, timeframe/fractal location and liquidity context. No single structure label or sweep is sufficient on its own.
+- Higher timeframes are the parent context: Weekly/Daily direction and POIs frame the journey; 4H/1H structure and lower-timeframe liquidity help form and refine the path. The transcript repeatedly warns against treating a lower-timeframe break as an automatic higher-timeframe reversal when the parent timeframe still has an uncompleted objective.
+- A lower-timeframe counter-trend move can be a pullback or liquidity-building phase inside the parent direction. Record it as nested context; do not let a simple weighted vote of 1H/30M/15M overturn Weekly/Daily bias.
+- A swing must stay attached to its own timeframe. Preserve separate STH/STL and ITH/ITL references on each frame. A 3-candle swing break gives a possibility of a change, not certainty without higher-timeframe support.
+- Lower-timeframe liquidity can act as fuel toward a higher-timeframe POI or liquidity objective. A valid POI, higher-timeframe bias, and completed liquidity event should be assessed together; no one sweep or structure label is sufficient.
+- The engine retains the weighted multi-frame score as a legacy diagnostic, but adds a separate parent-timeframe alignment ablation. It records lower-timeframe counter-trend states rather than automatically rejecting them.
+- EMA25/EMA50 and volume indicators are not prescribed as mandatory entry filters in the Lecture 11 transcript. They remain separate user-requested ablation experiments, not lecture-derived rules.
 
 ## Mechanical v2 execution rules
 
 1. Base data is Binance BTCUSDT 5M or 15M spot OHLCV. UTC boundaries are used for 15M/30M/1H/4H, Daily, Monday-start Weekly and calendar Monthly. Only completed higher-timeframe bars are exposed to the execution context.
-2. Bias score remains 2×Monthly direction + 2×Weekly direction + Daily direction. Score >=2 is bullish, <=-2 bearish, otherwise neutral. The engine additionally reports a separate Fractal structure score from completed 1D/4H/1H/30M/15M swings; both weightings are engineering proxies, not formulas explicitly supplied by Guardeer.
+2. The existing bias score remains 2×Monthly direction + 2×Weekly direction + Daily direction. Score >=2 is bullish, <=-2 bearish, otherwise neutral. The weighted Fractal score from completed 1D/4H/1H/30M/15M swings is retained as a diagnostic only. A separate Lecture 11 parent-context ablation requires the daily narrative and 4H structure not to conflict with the parent bias; lower-frame counter-trend conditions are labelled, not treated as parent reversals. These are engineering tests, not numerical formulas explicitly supplied by Guardeer.
 3. Daily dealing range is the high/low of the latest 20 completed Daily candles. This is a transparent rolling proxy, not a claim to reproduce every liquidity-anchored dealing range example.
 4. POI retest uses the first fresh touch of the block range followed by a directional close beyond its midpoint. A prior touch or close through the far edge consumes/invalidates the block; a later revisit is not treated as a fresh retest. Because rejection is only known at candle close, entry is at the next execution-bar open; no retrospective midpoint fill is credited. IDM and BOS/CHoCH sweep entries also execute at the next execution-bar open. The 5M validation runner scales time windows in hours rather than reusing 15M candle counts.
 5. Stops are beyond the full block or sweep extreme plus 0.10×ATR(14). Targets use the nearest known forward liquidity/range boundary. Minimum planned R:R is 1.5, and actual R:R is rechecked using the next-bar open; gaps that destroy the required R:R are rejected.
@@ -115,7 +118,8 @@ Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute
 - Compare the 5M lower-timeframe POI refinement with the 15M baseline. 1M entry refinement remains untested because no 1M source candles are used.
 - Verify exact Killzone/Asian-range/CBDR session boundaries and timezone against the full Lecture 10 video before adding any hard session filters.
 - The OTE band currently uses the 20-day dealing-range proxy; validate the correct impulse-leg anchor and OTE direction before treating it as a true entry model.
-- Recheck the four-pillar context thresholds; the Fractal score is an ablation tag, not a claim that the lecture specifies numerical weights.
+- Review the new parent-timeframe alignment ablation against the weighted-fractal diagnostic; neither numerical threshold is specified by the lecturer.
+- Verify the complete Lecture 10 3B sequence and session mechanics from a faithful transcript before adding Killzone/Asian-range/CBDR filters to BTC.
 - Validate UTC versus IST/custom daily candle boundaries as a sensitivity study.
 - Extend walk-forward windows and validate realistic execution/cost assumptions. The Strategy Validation Engine now tunes RR thresholds on train data only and reports untouched validation/test segments.
 - Delta perpetuals require a separate data/execution model including funding, mark price, leverage, contract sizing and liquidation. Spot results are not Delta futures validation.

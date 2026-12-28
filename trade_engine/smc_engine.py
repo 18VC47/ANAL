@@ -583,8 +583,24 @@ def _daily_direction(daily, i):
 
 
 
-def _daily_narrative_destination(daily, daily_index, side, structure, fvgs, order_blocks):
-    """Nearest still-unreached daily liquidity/imbalance destination known at this close."""
+def _index_daily_zone_first_touches(daily, zones):
+    """Precompute each daily PDA's first post-creation touch once (linear per zone)."""
+    indexed = []
+    for zone in zones:
+        created = int(zone["created_index"])
+        low, high = float(zone["low"]), float(zone["high"])
+        first_touch = None
+        for index in range(created + 1, len(daily)):
+            bar = daily[index]
+            if _v(bar, "l") <= high and _v(bar, "h") >= low:
+                first_touch = index
+                break
+        indexed.append((zone, first_touch))
+    return indexed
+
+
+def _daily_narrative_destination(daily, daily_index, side, structure, indexed_zones):
+    """Nearest known unmitigated daily liquidity/imbalance destination; no nested history scan."""
     close = _v(daily[daily_index], "c")
     candidates = []
     if side == "LONG":
@@ -595,29 +611,23 @@ def _daily_narrative_destination(daily, daily_index, side, structure, fvgs, orde
         for pivot in structure.get("short_lows", []):
             if pivot["confirm_index"] <= daily_index and pivot["price"] < close:
                 candidates.append((close - pivot["price"], "SWING_SSL", pivot["price"], None))
+    else:
+        return {"kind": None, "level": None, "zone": None}
 
-    for zone in list(fvgs) + list(order_blocks):
+    for zone, first_touch in indexed_zones:
         created = int(zone["created_index"])
-        if created > daily_index:
+        if created > daily_index or (first_touch is not None and first_touch <= daily_index):
             continue
         if side == "LONG":
             if float(zone["low"]) <= close:
                 continue
             level = float(zone["low"])
-        elif side == "SHORT":
+            distance = level - close
+        else:
             if float(zone["high"]) >= close:
                 continue
             level = float(zone["high"])
-        else:
-            continue
-        mitigated = any(
-            _v(daily[k], "l") <= float(zone["high"])
-            and _v(daily[k], "h") >= float(zone["low"])
-            for k in range(created + 1, daily_index + 1)
-        )
-        if mitigated:
-            continue
-        distance = level - close if side == "LONG" else close - level
+            distance = close - level
         candidates.append((distance, str(zone.get("kind", "FVG")), level,
                            [zone["low"], zone["high"]]))
 
@@ -646,6 +656,7 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
     }
     daily_fvgs = detect_fvgs(daily) if len(daily) >= 5 else []
     daily_obs = detect_order_blocks(daily, daily_structure, daily_fvgs) if len(daily) >= 20 else []
+    daily_zone_states = _index_daily_zone_first_touches(daily, daily_fvgs + daily_obs)
     daily_narratives = {}
     for daily_index in range(len(daily)):
         daily_direction, daily_reason = _daily_direction(daily, daily_index)
@@ -654,7 +665,7 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
             "side": daily_side,
             "reason": daily_reason,
             "destination": _daily_narrative_destination(
-                daily, daily_index, daily_side, daily_structure, daily_fvgs, daily_obs
+                daily, daily_index, daily_side, daily_structure, daily_zone_states
             ),
         }
 
@@ -678,6 +689,12 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
         if frame is candles and execution_structure is not None:
             frame_structure = execution_structure
             frame_indices = range(len(candles))
+        elif label == "4h" and h4_structure is not None:
+            frame_structure = h4_structure
+            frame_indices = _mapped(frame, candles)
+        elif label == "1d" and daily_structure.get("snapshots"):
+            frame_structure = daily_structure
+            frame_indices = _mapped(frame, candles)
         else:
             frame_structure = map_structure(frame)
             frame_indices = _mapped(frame, candles)
@@ -1391,27 +1408,39 @@ def _select_first_fresh_ob_beyond_idm(candles, order_blocks, side, level,
     Previously formed blocks are eligible when they remain untouched. If no
     such block exists at failure, use the first later-created block beyond IDM.
     """
-    existing, later = [], []
-    for block in order_blocks:
+    # The caller supplies creation-time-sorted blocks. The common case checks
+    # only the nearest candidates first instead of scanning every zone's
+    # entire history before selecting the closest fresh block.
+    created_indices = [int(block["created_index"]) for block in order_blocks]
+    split = bisect_right(created_indices, int(failed_at))
+    before = []
+    after = None
+    for block in order_blocks[:split]:
         if block.get("side") != side:
             continue
-        created = int(block["created_index"])
         beyond = (float(block["high"]) < float(level) if side == "LONG"
                   else float(block["low"]) > float(level))
-        if not beyond:
-            continue
-        if created <= failed_at:
-            if _zone_fresh_through(candles, block, side, failed_at):
-                existing.append(block)
-        else:
-            later.append(block)
-
-    if existing:
+        if beyond:
+            before.append(block)
+    if before:
         if side == "LONG":
-            return max(existing, key=lambda b: (float(b["high"]), int(b["created_index"])))
-        return min(existing, key=lambda b: (float(b["low"]), int(b["created_index"])))
-    if later:
-        return min(later, key=lambda b: (int(b["created_index"]), float(b["low"])))
+            before.sort(key=lambda b: (float(b["high"]), int(b["created_index"])), reverse=True)
+        else:
+            before.sort(key=lambda b: (float(b["low"]), -int(b["created_index"])))
+        for block in before:
+            if _zone_fresh_through(candles, block, side, failed_at):
+                return block
+
+    for block in order_blocks[split:]:
+        if block.get("side") != side:
+            continue
+        beyond = (float(block["high"]) < float(level) if side == "LONG"
+                  else float(block["low"]) > float(level))
+        if beyond:
+            after = block
+            break
+    if after is not None:
+        return after
     return None
 
 

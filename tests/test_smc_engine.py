@@ -7,7 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
     _last_opposing_block_before_choch, _select_first_fresh_ob_beyond_idm,
-    _zone_fresh_through,
+    _zone_fresh_through, _daily_narrative_destination,
+    _index_daily_zone_first_touches,
     _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
     _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
     aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
@@ -565,3 +566,29 @@ def test_simulator_preserves_lecture_context_tags_in_trade_record():
     assert trades[0]["ote_aligned"] is False
     assert trades[0]["lecture_1_11_context_aligned"] is True
     assert trades[0]["fractal_trend_signature"] == "1d:BULLISH|4h:BULLISH"
+
+
+
+def test_daily_narrative_preindexed_zone_is_available_until_its_first_touch():
+    daily = [
+        {"t": i, "o": 85, "h": 87, "l": 83, "c": 85}
+        for i in range(5)
+    ]
+    daily[1] = {"t": 1, "o": 85, "h": 88, "l": 84, "c": 86}
+    daily[3] = {"t": 3, "o": 86, "h": 92, "l": 90.5, "c": 91}
+    zone = {
+        "kind": "FVG", "low": 90.0, "high": 91.0, "created_index": 1,
+    }
+    indexed = _index_daily_zone_first_touches(daily, [zone])
+    assert indexed[0][1] == 3
+
+    structure = {"short_highs": [], "short_lows": []}
+    before_touch = _daily_narrative_destination(
+        daily, 2, "LONG", structure, indexed
+    )
+    after_touch = _daily_narrative_destination(
+        daily, 3, "LONG", structure, indexed
+    )
+    assert before_touch["kind"] == "FVG"
+    assert before_touch["level"] == 90.0
+    assert after_touch["kind"] is None

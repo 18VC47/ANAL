@@ -69,7 +69,7 @@ Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute
 - Bias combines Time & Price Theory, Daily Bias and Dealing Range.
 - Monthly = macro, Weekly = intermediate and Daily = short-term institutional context.
 - OHLC (high before low) is treated as bearish price-path evidence; OLHC (low before high) as bullish price-path evidence.
-- Daily bias also considers previous-day high/low sweep and reclaim.
+- Daily bias also considers previous-day high/low sweep and reclaim. Daily imbalance destinations are included only until their first subsequent Daily touch; first-touch indices are precomputed to avoid repeated historical rescans.
 - Dealing range uses a rolling 20-completed-day high/low proxy with EQ/0.5, Premium and Discount.
 - HTF bias and compatible 4H structure are required for both variants. Premium/Discount is reported as an ablation: raw signals are not hard-gated by PD location; a separate strict subset requires Discount for longs and Premium for shorts.
 - Candle-path examples are hypotheses, not deterministic laws.

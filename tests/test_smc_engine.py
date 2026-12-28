@@ -665,11 +665,11 @@ def test_direction_reversal_mirrors_stop_target_about_actual_entry():
     assert inverse_long["side"] == "SHORT"
     assert inverse_long["stop"] == 106
     assert inverse_long["target"] == 96
-    assert inverse_long["planned_rr"] == 2.0
+    assert inverse_long["planned_rr"] == 1.5
     assert inverse_short["side"] == "LONG"
     assert inverse_short["stop"] == 98
     assert inverse_short["target"] == 108
-    assert inverse_short["planned_rr"] == 2.0
+    assert inverse_short["planned_rr"] == 1.5
 
 
 def test_5m_backtest_enables_lecture6_15m_poi_to_5m_mss_path():

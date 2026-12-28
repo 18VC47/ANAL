@@ -30,3 +30,20 @@ def test_archive_url_uses_official_monthly_and_daily_layout():
         "https://data.binance.vision/data/spot/daily/klines/"
         "BTCUSDT/15m/BTCUSDT-15m-2026-12-27.zip"
     )
+
+
+
+def test_auto_source_falls_back_to_archives_on_http_429(monkeypatch):
+    import urllib.error
+    import market_data
+
+    def raise_rate_limit(*args, **kwargs):
+        raise urllib.error.HTTPError("https://api.binance.com", 429, "Too Many Requests", {}, None)
+
+    expected = [{"t": 1, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1, "close_t": 1}]
+    monkeypatch.setattr(market_data, "_get", raise_rate_limit)
+    monkeypatch.setattr(
+        market_data, "_fetch_archive_history",
+        lambda interval, days, max_candles, end_ms=None: expected,
+    )
+    assert market_data.fetch_history("15m", days=2, source="auto") == expected

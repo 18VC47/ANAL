@@ -18,16 +18,34 @@ def main():
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS)
     parser.add_argument("--max-candles", type=int, default=MAX_CANDLES)
     parser.add_argument("--output-dir", default="reports")
+    parser.add_argument(
+        "--source", choices=("auto", "api", "archive"),
+        default=os.getenv("SMC_DATA_SOURCE", "auto"),
+        help="Historical data source; use archive for reproducible long backtests.",
+    )
     args = parser.parse_args()
 
-    candles = fetch_history("15m", args.days, max_candles=args.max_candles)
-    if len(candles) < 12000:
+    candles = fetch_history(
+        "15m", args.days, max_candles=args.max_candles, source=args.source
+    )
+    minimum_candles = max(12000, int(args.days * 96 * 0.97))
+    if len(candles) < minimum_candles:
         raise RuntimeError(
-            f"Only {len(candles)} completed 15m candles fetched; "
-            "need at least 12000 for HTF bias and chronological tests."
+            f"Only {len(candles)} completed 15m candles fetched from {args.source}; "
+            f"need at least {minimum_candles} for a reliable {args.days}-day test."
         )
 
+    gaps = sum(
+        1 for left, right in zip(candles, candles[1:])
+        if int(right["t"]) - int(left["t"]) != 15 * 60 * 1000
+    )
+    print(
+        f"Loaded {len(candles)} completed 15m candles using source={args.source}; "
+        f"detected {gaps} interval gaps."
+    )
     report = run_backtest(candles)
+    report["data_source_requested"] = args.source
+    report["15m_interval_gaps"] = gaps
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     report_path = out_dir / "smc_backtest.json"

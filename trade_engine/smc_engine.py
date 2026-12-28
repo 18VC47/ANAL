@@ -599,6 +599,60 @@ def _index_daily_zone_first_touches(daily, zones):
     return indexed
 
 
+def _hierarchical_context_tags(parent_bias, frame_trends, daily_narrative_side):
+    """Describe parent/child timeframe alignment without treating frames as equal votes.
+
+    The lecture describes higher-timeframe bias as the parent context. Lower-timeframe
+    counter-trend structure is recorded as a possible pullback/liquidity-building phase,
+    not as an automatic reversal of the parent direction.
+    """
+    child_labels = ("1h", "30m", "15m", "5m")
+    expected = parent_bias if parent_bias in ("BULLISH", "BEARISH") else None
+    opposite = "BEARISH" if expected == "BULLISH" else "BULLISH"
+    child_trends = {
+        label: frame_trends.get(label)
+        for label in child_labels
+        if frame_trends.get(label) in ("BULLISH", "BEARISH", "NEUTRAL")
+    }
+    countertrend = [label for label, trend in child_trends.items() if trend == opposite]
+    aligned = [label for label, trend in child_trends.items() if trend == expected]
+
+    h4_trend = frame_trends.get("4h")
+    if expected is None:
+        parent_aligned = False
+        state = "NO_DIRECTIONAL_PARENT"
+    elif daily_narrative_side != expected:
+        parent_aligned = False
+        state = "DAILY_NARRATIVE_CONFLICT"
+    elif h4_trend not in (None, "UNAVAILABLE", "NEUTRAL", expected):
+        parent_aligned = False
+        state = "4H_STRUCTURE_CONFLICT"
+    else:
+        parent_aligned = True
+        if countertrend:
+            state = "PARENT_ALIGNED_LTF_COUNTERTREND"
+        elif aligned:
+            state = "PARENT_ALIGNED_LTF_ALIGNED"
+        else:
+            state = "PARENT_ALIGNED_LTF_NEUTRAL_OR_UNAVAILABLE"
+
+    signature_order = ("1mo", "1w", "1d", "4h", "1h", "30m", "15m", "5m")
+    signature = "|".join(
+        f"{label}:{frame_trends[label]}"
+        for label in signature_order
+        if frame_trends.get(label) in ("BULLISH", "BEARISH", "NEUTRAL")
+    )
+    return {
+        "hierarchy_parent_bias": expected or "NEUTRAL",
+        "parent_timeframe_context_aligned": parent_aligned,
+        "hierarchical_context_state": state,
+        "hierarchy_countertrend_frames": "|".join(countertrend),
+        "hierarchy_aligned_frames": "|".join(aligned),
+        "hierarchy_lower_frames_available": len(child_trends),
+        "timeframe_hierarchy_signature": signature,
+    }
+
+
 def _daily_narrative_destination(daily, daily_index, side, structure, indexed_zones):
     """Nearest known unmitigated daily liquidity/imbalance destination; no nested history scan."""
     close = _v(daily[daily_index], "c")
@@ -730,19 +784,24 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
         location = "DISCOUNT" if close < eq else "PREMIUM" if close > eq else "EQUILIBRIUM"
         h4_trend = h4_structure["snapshots"][hi]["trend"] if h4_structure else "NEUTRAL"
 
-        frame_trends = {}
+        # Retain the complete timeframe hierarchy for context. The weighted score below
+        # remains a diagnostic ablation only; it does not let lower frames overrule parents.
+        frame_trends = {
+            label: trends[i]
+            for label, trends in fractal_trend_series.items()
+            if trends[i] is not None
+        }
         fractal_score = 0
         frame_count = 0
         for label, weight in weights.items():
-            trends = fractal_trend_series.get(label)
-            trend = trends[i] if trends is not None else None
+            trend = frame_trends.get(label)
             if trend is None:
                 continue
-            frame_trends[label] = trend
             frame_count += 1
             fractal_score += weight * (1 if trend == "BULLISH" else -1 if trend == "BEARISH" else 0)
 
         daily_side = daily_story["side"]
+        hierarchy = _hierarchical_context_tags(bias, frame_trends, daily_side)
         destination = daily_story["destination"]
         dr_width = max(0.0, range_high - range_low)
         long_ote_low = range_high - 0.79 * dr_width
@@ -763,11 +822,14 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
             "pdl": _v(daily[di], "l"), "dealing_range_high": range_high,
             "dealing_range_low": range_low, "equilibrium": eq,
             "premium_discount": location, "h4_structure": h4_trend,
+            "fractal_trend_1mo": frame_trends.get("1mo", "UNAVAILABLE"),
+            "fractal_trend_1w": frame_trends.get("1w", "UNAVAILABLE"),
             "fractal_trend_1d": frame_trends.get("1d", "UNAVAILABLE"),
             "fractal_trend_4h": frame_trends.get("4h", "UNAVAILABLE"),
             "fractal_trend_1h": frame_trends.get("1h", "UNAVAILABLE"),
             "fractal_trend_30m": frame_trends.get("30m", "UNAVAILABLE"),
             "fractal_trend_15m": frame_trends.get("15m", "UNAVAILABLE"),
+            "fractal_trend_5m": frame_trends.get("5m", "UNAVAILABLE"),
             "fractal_trend_signature": "|".join(
                 f"{label}:{frame_trends[label]}"
                 for label in ("1d", "4h", "1h", "30m", "15m") if label in frame_trends
@@ -776,6 +838,7 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
             "fractal_frames_available": frame_count,
             "fractal_aligned_long": frame_count >= 2 and fractal_score >= 2,
             "fractal_aligned_short": frame_count >= 2 and fractal_score <= -2,
+            **hierarchy,
             "long_ote_proxy_low": long_ote_low, "long_ote_proxy_high": long_ote_high,
             "short_ote_proxy_low": short_ote_low, "short_ote_proxy_high": short_ote_high,
             "ote_proxy_aligned_long": long_ote_low <= close <= long_ote_high,
@@ -1090,6 +1153,7 @@ def _signal_context_tags(context, side):
     """Compact, auditable Lecture 10/11 context tags attached to every signal."""
     is_long = side == "LONG"
     expected = "BULLISH" if is_long else "BEARISH"
+    parent_aligned = context.get("parent_timeframe_context_aligned", False)
     return {
         "daily_narrative_side": context.get("daily_narrative_side"),
         "daily_narrative_reason": context.get("daily_reason"),
@@ -1102,16 +1166,17 @@ def _signal_context_tags(context, side):
         "fractal_aligned": context.get(
             "fractal_aligned_long" if is_long else "fractal_aligned_short", False
         ),
+        "parent_timeframe_context_aligned": parent_aligned and context.get("bias") == expected,
+        "hierarchical_context_state": context.get("hierarchical_context_state", "UNAVAILABLE"),
+        "hierarchy_countertrend_frames": context.get("hierarchy_countertrend_frames", ""),
+        "hierarchy_aligned_frames": context.get("hierarchy_aligned_frames", ""),
+        "timeframe_hierarchy_signature": context.get("timeframe_hierarchy_signature", ""),
         "ote_aligned": context.get(
             "ote_proxy_aligned_long" if is_long else "ote_proxy_aligned_short", False
         ),
         "ote_proxy_source": context.get("ote_proxy_source"),
-        "lecture_1_11_context_aligned": (
-            context.get("bias") == expected
-            and context.get("h4_structure") in ("NEUTRAL", context.get("bias"))
-            and context.get("fractal_aligned_long" if is_long else "fractal_aligned_short", False)
-            and context.get("daily_narrative_side") == expected
-        ),
+        # Lecture 11 is parent/child hierarchy, not an equal-vote weighted timeframe score.
+        "lecture_1_11_context_aligned": parent_aligned and context.get("bias") == expected,
     }
 
 
@@ -1959,6 +2024,9 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
                 "fractal_trend_signature", "fractal_aligned",
                 "daily_narrative_side", "daily_narrative_reason", "narrative_aligned",
                 "narrative_destination_type", "narrative_destination_level",
+                "parent_timeframe_context_aligned", "hierarchical_context_state",
+                "hierarchy_countertrend_frames", "hierarchy_aligned_frames",
+                "timeframe_hierarchy_signature",
                 "ote_aligned", "ote_proxy_source", "lecture_1_11_context_aligned",
             )},
             "entry_mode": s.get("entry_mode", "NEXT_OPEN"),
@@ -2098,8 +2166,14 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     strategy_results = {}
     for module, module_signals in sorted(by_module.items()):
         pd_signals = [s for s in module_signals if s.get("pd_aligned")]
+        hierarchy_signals = [
+            s for s in module_signals if s.get("parent_timeframe_context_aligned")
+        ]
         raw_segments = _segment_results(candles, module_signals, segments, fee_bps, slippage_bps)
         pd_segments = _segment_results(candles, pd_signals, segments, fee_bps, slippage_bps)
+        hierarchy_segments = _segment_results(
+            candles, hierarchy_signals, segments, fee_bps, slippage_bps
+        )
         strategy_results[module] = {
             "candidate_signals": len(module_signals),
             "pd_aligned_signals": len(pd_signals),
@@ -2112,6 +2186,12 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
                 "segments": pd_segments,
                 "trades": {name: pd_segments[name]["trade_records"] for name in segments},
                 "fill_audit": audit_signal_fills(candles, pd_signals, fee_bps, slippage_bps),
+            },
+            "hierarchical_context_aligned": {
+                "candidate_signals": len(hierarchy_signals),
+                "segments": hierarchy_segments,
+                "trades": {name: hierarchy_segments[name]["trade_records"] for name in segments},
+                "fill_audit": audit_signal_fills(candles, hierarchy_signals, fee_bps, slippage_bps),
             },
         }
 
@@ -2136,8 +2216,14 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
 
     selected = arbitrate(signals)
     pd_selected = arbitrate([s for s in signals if s.get("pd_aligned")])
+    hierarchy_selected = arbitrate([
+        s for s in signals if s.get("parent_timeframe_context_aligned")
+    ])
     combined = _segment_results(candles, selected, segments, fee_bps, slippage_bps)
     pd_combined = _segment_results(candles, pd_selected, segments, fee_bps, slippage_bps)
+    hierarchy_combined = _segment_results(
+        candles, hierarchy_selected, segments, fee_bps, slippage_bps
+    )
 
     fee_sensitivity = {}
     pd_fee_sensitivity = {}
@@ -2152,14 +2238,21 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         ))
 
     return {
-        "engine": "guardeer_smc_v2_1_pd_ablation",
+        "engine": "guardeer_smc_v2_2_hierarchical_context",
         "symbol": "BTCUSDT", "timeframe": "15m", "candles": n,
         "signals": len(signals), "selected_portfolio_signals": len(selected),
         "pd_aligned_signals": sum(1 for s in signals if s.get("pd_aligned")),
         "pd_filtered_portfolio_signals": len(pd_selected),
+        "hierarchical_context_aligned_signals": sum(
+            1 for s in signals if s.get("parent_timeframe_context_aligned")
+        ),
+        "hierarchical_context_aligned_portfolio_signals": len(hierarchy_selected),
         "diagnostics": diagnostics,
         "fill_audit": audit_signal_fills(candles, selected, fee_bps, slippage_bps),
         "pd_filtered_fill_audit": audit_signal_fills(candles, pd_selected, fee_bps, slippage_bps),
+        "hierarchical_context_aligned_fill_audit": audit_signal_fills(
+            candles, hierarchy_selected, fee_bps, slippage_bps
+        ),
         "fee_sensitivity_test_segment": fee_sensitivity,
         "pd_filtered_fee_sensitivity_test_segment": pd_fee_sensitivity,
         "data_start_utc": datetime.fromtimestamp(int(candles[0]["t"]) / 1000, timezone.utc).isoformat(),
@@ -2178,12 +2271,20 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         },
         "trades": {name: combined[name]["trade_records"] for name in segments},
         "pd_filtered_trades": {name: pd_combined[name]["trade_records"] for name in segments},
+        "hierarchical_context_aligned_segments": {
+            name: {k: v for k, v in hierarchy_combined[name].items() if k != "trade_records"}
+            for name in segments
+        },
+        "hierarchical_context_aligned_trades": {
+            name: hierarchy_combined[name]["trade_records"] for name in segments
+        },
         "strategies": strategy_results,
         "signal_sample": selected[-150:],
         "limitations": [
             "Guardeer-inspired mechanical approximation; discretionary visual judgement is not fully reproducible from OHLCV.",
             "Four Lecture 6 POIs, a separate Lecture 5 external-sweep/first-swing-CHoCH module, and five Lecture 7 advanced block modules are independently evaluated.",
             "Premium/Discount is reported as an ablation: raw entries retain HTF bias and 4H alignment; a second portfolio requires discount for longs and premium for shorts.",
+            "Lecture 11 parent-timeframe alignment is a separate ablation; lower-timeframe counter-trend labels are recorded as nested pullback context, not automatic HTF reversals.",
             "Mitigation/Breaker/Reclaim are mechanical approximations that need full-video visual validation.",
             "EQH/EQL pools require two confirmed near-equal swings; external PDH/PDL/EQH/EQL sweeps can trigger the Lecture 5 first-swing CHoCH module. BPR is opposing-FVG overlap; volume imbalance and Last Line of Defence remain contextual.",
             "15M execution only; 1M/5M lower-timeframe refinement is not yet compared.",

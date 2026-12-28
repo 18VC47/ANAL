@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
     _last_opposing_block_before_choch, _select_first_fresh_ob_beyond_idm,
-    _zone_fresh_through, _daily_narrative_destination,
+    _zone_fresh_through, _daily_narrative_destination, _hierarchical_context_tags,
     _index_daily_zone_first_touches,
     _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
     _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
@@ -300,9 +300,11 @@ def test_smc_backtest_returns_chronological_research_segments():
         candles.append(bar(i, op, max(op, close) + 0.18, min(op, close) - 0.18, close))
         previous = close
     report = run_backtest(candles)
-    assert report["engine"] == "guardeer_smc_v2_1_pd_ablation"
+    assert report["engine"] == "guardeer_smc_v2_2_hierarchical_context"
     assert report["candles"] == len(candles)
     assert set(report["segments"]) == {"research", "validation", "test"}
+    assert set(report["hierarchical_context_aligned_segments"]) == {"research", "validation", "test"}
+    assert report["hierarchical_context_aligned_portfolio_signals"] <= report["selected_portfolio_signals"]
     assert set(report["pd_filtered_segments"]) == {"research", "validation", "test"}
     assert report["pd_filtered_portfolio_signals"] <= report["selected_portfolio_signals"]
     assert len(report["strategies"]) == 10
@@ -312,6 +314,8 @@ def test_smc_backtest_returns_chronological_research_segments():
     for module in report["strategies"].values():
         assert module["pd_aligned_signals"] <= module["candidate_signals"]
         assert set(module["pd_aligned"]["segments"]) == {"research", "validation", "test"}
+        assert module["hierarchical_context_aligned"]["candidate_signals"] <= module["candidate_signals"]
+        assert set(module["hierarchical_context_aligned"]["segments"]) == {"research", "validation", "test"}
 
 
 def test_fill_audit_explains_rr_and_cost_rejections():
@@ -361,6 +365,40 @@ def test_premium_discount_is_an_ablation_tag_not_a_signal_gate():
     assert _pd_location_aligned({"premium_discount": "PREMIUM"}, "SHORT")
     assert not _pd_location_aligned({"premium_discount": "PREMIUM"}, "LONG")
     assert not _pd_location_aligned({"premium_discount": "DISCOUNT"}, "SHORT")
+
+
+def test_parent_timeframe_bias_is_not_overruled_by_lower_timeframe_countertrend():
+    tags = _hierarchical_context_tags(
+        "BULLISH",
+        {
+            "1mo": "BULLISH", "1w": "BULLISH", "1d": "BULLISH", "4h": "BULLISH",
+            "1h": "BEARISH", "30m": "BEARISH", "15m": "BULLISH", "5m": "BEARISH",
+        },
+        "BULLISH",
+    )
+    assert tags["parent_timeframe_context_aligned"] is True
+    assert tags["hierarchical_context_state"] == "PARENT_ALIGNED_LTF_COUNTERTREND"
+    assert tags["hierarchy_countertrend_frames"] == "1h|30m|5m"
+    assert tags["hierarchy_aligned_frames"] == "15m"
+    assert tags["hierarchy_parent_bias"] == "BULLISH"
+
+
+def test_higher_timeframe_conflict_blocks_parent_context_ablation():
+    tags = _hierarchical_context_tags(
+        "BULLISH",
+        {"1d": "BULLISH", "4h": "BEARISH", "1h": "BULLISH", "15m": "BULLISH"},
+        "BULLISH",
+    )
+    assert tags["parent_timeframe_context_aligned"] is False
+    assert tags["hierarchical_context_state"] == "4H_STRUCTURE_CONFLICT"
+
+    narrative_conflict = _hierarchical_context_tags(
+        "BULLISH",
+        {"1d": "BULLISH", "4h": "BULLISH", "1h": "BULLISH"},
+        "BEARISH",
+    )
+    assert narrative_conflict["parent_timeframe_context_aligned"] is False
+    assert narrative_conflict["hierarchical_context_state"] == "DAILY_NARRATIVE_CONFLICT"
 
 def test_choch_requires_protected_intermediate_swing_not_minor_internal_pivot():
     high = {"kind": "STH", "index": 12, "price": 110}
@@ -524,7 +562,15 @@ def test_bias_context_exposes_causal_fractal_narrative_and_ote_proxy():
     assert latest["fractal_frames_available"] >= 2
     assert latest["fractal_trend_4h"] != "UNAVAILABLE"
     assert latest["fractal_trend_1h"] != "UNAVAILABLE"
+    assert latest["fractal_trend_1w"] != "UNAVAILABLE"
+    assert latest["fractal_trend_1mo"] != "UNAVAILABLE"
     assert latest["daily_narrative_side"] in ("BULLISH", "BEARISH", "NEUTRAL")
+    assert latest["hierarchical_context_state"] in (
+        "NO_DIRECTIONAL_PARENT", "DAILY_NARRATIVE_CONFLICT", "4H_STRUCTURE_CONFLICT",
+        "PARENT_ALIGNED_LTF_COUNTERTREND", "PARENT_ALIGNED_LTF_ALIGNED",
+        "PARENT_ALIGNED_LTF_NEUTRAL_OR_UNAVAILABLE",
+    )
+    assert "1w:" in latest["timeframe_hierarchy_signature"]
     assert "dealing_range_high" not in latest or latest["dealing_range_high"] >= latest["dealing_range_low"]
     assert latest["ote_proxy_source"] == "20_COMPLETED_DAY_RANGE_NOT_IMPULSE_LEG"
     assert "15m" in context["timeframes"]

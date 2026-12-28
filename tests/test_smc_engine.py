@@ -563,7 +563,8 @@ def test_bias_context_exposes_causal_fractal_narrative_and_ote_proxy():
     assert latest["fractal_trend_4h"] != "UNAVAILABLE"
     assert latest["fractal_trend_1h"] != "UNAVAILABLE"
     assert latest["fractal_trend_1w"] != "UNAVAILABLE"
-    assert latest["fractal_trend_1mo"] != "UNAVAILABLE"
+    # A 90-day synthetic fixture does not contain enough completed monthly pivots.
+    assert latest["fractal_trend_1mo"] == "UNAVAILABLE"
     assert latest["daily_narrative_side"] in ("BULLISH", "BEARISH", "NEUTRAL")
     assert latest["hierarchical_context_state"] in (
         "NO_DIRECTIONAL_PARENT", "DAILY_NARRATIVE_CONFLICT", "4H_STRUCTURE_CONFLICT",

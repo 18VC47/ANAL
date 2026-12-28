@@ -13,6 +13,14 @@ from config import BASE_URL, SYMBOL
 ARCHIVE_BASE = "https://data.binance.vision/data/spot"
 
 
+def _get(url, timeout=25):
+    request = urllib.request.Request(
+        url, headers={'User-Agent': 'ChartLab-Research/2.1'}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
 def _timestamp_ms(value):
     """Binance spot archives switched to microsecond timestamps from 2025-01-01."""
     stamp = int(value)

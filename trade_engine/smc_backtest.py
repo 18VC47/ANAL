@@ -17,6 +17,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS)
     parser.add_argument("--max-candles", type=int, default=MAX_CANDLES)
+    parser.add_argument("--interval", choices=("5m", "15m"),
+                        default=os.getenv("SMC_INTERVAL", "15m"))
     parser.add_argument("--output-dir", default="reports")
     parser.add_argument(
         "--source", choices=("auto", "api", "archive"),
@@ -25,27 +27,31 @@ def main():
     )
     args = parser.parse_args()
 
+    interval_minutes = int(args.interval[:-1])
+    candles_per_day = 1440 // interval_minutes
     candles = fetch_history(
-        "15m", args.days, max_candles=args.max_candles, source=args.source
+        args.interval, args.days, max_candles=args.max_candles, source=args.source
     )
-    minimum_candles = max(12000, int(args.days * 96 * 0.97))
+    minimum_candles = max(12000, int(args.days * candles_per_day * 0.97))
     if len(candles) < minimum_candles:
         raise RuntimeError(
-            f"Only {len(candles)} completed 15m candles fetched from {args.source}; "
+            f"Only {len(candles)} completed {args.interval} candles fetched from {args.source}; "
             f"need at least {minimum_candles} for a reliable {args.days}-day test."
         )
 
+    interval_ms = interval_minutes * 60 * 1000
     gaps = sum(
         1 for left, right in zip(candles, candles[1:])
-        if int(right["t"]) - int(left["t"]) != 15 * 60 * 1000
+        if int(right["t"]) - int(left["t"]) != interval_ms
     )
     print(
-        f"Loaded {len(candles)} completed 15m candles using source={args.source}; "
+        f"Loaded {len(candles)} completed {args.interval} candles using source={args.source}; "
         f"detected {gaps} interval gaps."
     )
     report = run_backtest(candles)
     report["data_source_requested"] = args.source
-    report["15m_interval_gaps"] = gaps
+    report["interval_gaps"] = gaps
+    report[f"{args.interval}_interval_gaps"] = gaps
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     report_path = out_dir / "smc_backtest.json"
@@ -96,6 +102,8 @@ def main():
 
     print("SMC_BACKTEST_SUMMARY=" + json.dumps({
         "engine": report["engine"],
+        "timeframe": report["timeframe"],
+        "direction_reversal_diagnostic": report["direction_reversal_diagnostic"]["segments"],
         "candles": report["candles"],
         "signals": report["signals"],
         "selected_portfolio_signals": report["selected_portfolio_signals"],

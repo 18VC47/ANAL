@@ -43,12 +43,19 @@ jobs:
       - name: Run complete test suite
         run: python -m pytest -q
 
-      - name: Run 2-year BTCUSDT SMC research backtest
+      - name: Run 2-year BTCUSDT 15m baseline
         working-directory: trade_engine
         env:
           SMC_HISTORY_DAYS: '730'
           SMC_MAX_CANDLES: '80000'
-        run: python smc_backtest.py --days 730 --max-candles 80000 --source archive --output-dir reports
+        run: python smc_backtest.py --interval 15m --days 730 --max-candles 80000 --source archive --output-dir reports/15m
+
+      - name: Run 2-year BTCUSDT 5m execution refinement
+        working-directory: trade_engine
+        env:
+          SMC_HISTORY_DAYS: '730'
+          SMC_MAX_CANDLES: '220000'
+        run: python smc_backtest.py --interval 5m --days 730 --max-candles 220000 --source archive --output-dir reports/5m
 
       - name: Upload SMC research reports
         if: always()
@@ -56,9 +63,7 @@ jobs:
         with:
           name: chartlab-guardeer-smc-research
           path: |
-            trade_engine/reports/smc_backtest.json
-            trade_engine/reports/smc_trades.csv
-            trade_engine/reports/smc_strategy_trades.csv
-            trade_engine/reports/smc_pd_filtered_trades.csv
+            trade_engine/reports/15m/**
+            trade_engine/reports/5m/**
           if-no-files-found: warn
           retention-days: 30

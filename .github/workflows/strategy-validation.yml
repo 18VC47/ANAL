@@ -14,6 +14,11 @@ on:
       - 'trade_engine/guardeer_v2_validation.py'
       - 'trade_engine/GUARDEER_V2_RESEARCH_NOTES.md'
       - 'tests/test_guardeer_v2.py'
+      - 'trade_engine/guardeer_v21.py'
+      - 'trade_engine/guardeer_v21_validation.py'
+      - 'trade_engine/research_market_data.py'
+      - 'trade_engine/GUARDEER_V2_1_RESEARCH_NOTES.md'
+      - 'tests/test_guardeer_v21.py'
       - 'tests/test_smc_engine.py'
       - 'tests/test_strategy_validation.py'
       - '.github/workflows/strategy-validation.yml'
@@ -73,6 +78,15 @@ jobs:
             --max-candles 220000 \
             --output-dir reports/guardeer_v2
 
+      - name: Run Guardeer Lectures 1–11 V2.1 multi-timeframe validation
+        env:
+          FX_INR_PER_USDT: '92.86'
+        run: |
+          python trade_engine/guardeer_v21_validation.py \
+            --days 730 \
+            --max-candles 220000 \
+            --output-dir reports/guardeer_v2_1
+
       - name: Run separate Delta BTCUSD perpetual benchmark
         id: delta
         continue-on-error: true
@@ -103,6 +117,7 @@ jobs:
               "binance_btcusdt_5m": None,
               "binance_btcusdt_15m": None,
               "delta_btcusd_perpetual": None,
+              "guardeer_lectures_1_11_v2_1": None,
           }
 
           main_report = root / "strategy_validation.json"
@@ -149,6 +164,28 @@ jobs:
                   },
               }
 
+
+          v21_report = root / "guardeer_v2_1" / "guardeer_v2_1_report.json"
+          if v21_report.exists():
+              data = json.loads(v21_report.read_text())
+              comparison["guardeer_lectures_1_11_v2_1"] = {
+                  "symbol": data.get("symbol"),
+                  "timeframe": data.get("timeframe"),
+                  "candles": data.get("candles"),
+                  "start_utc": data.get("start_utc"),
+                  "end_utc": data.get("end_utc"),
+                  "selected_variant": data.get("train_only_filter_selection"),
+                  "test": {
+                      key: {
+                          k: v for k, v in value.get("segments", {}).get("test", {}).items()
+                          if k != "trade_records"
+                      }
+                      for key, value in data.get("strategies", {}).items()
+                  },
+                  "diagnostics": data.get("diagnostics"),
+                  "data_quality": data.get("data_quality"),
+              }
+
           delta_report = Path("delta_btc_futures_backtest.json")
           if delta_report.exists():
               data = json.loads(delta_report.read_text())
@@ -193,6 +230,7 @@ jobs:
             reports/strategy_validation_comparison.json
             reports/15m/*
             reports/guardeer_v2/*
+            reports/guardeer_v2_1/*
             reports/delta/*
             reports/delta_benchmark_status.txt
           if-no-files-found: warn

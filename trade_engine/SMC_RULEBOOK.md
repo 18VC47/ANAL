@@ -1,7 +1,7 @@
 # ChartLab SMC Research Rulebook — Guardeer Lectures 1–11
 
 Status: Lecture 1–11 research specification for the research-only Guardeer-inspired engine. Earlier v2.1 POI modules remain separate baselines; the new multi-pillar context is evaluated through ablations.
-Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute execution; the Strategy Validation Engine now supports 5-minute execution for LTF POI refinement. This is an explicit mechanical approximation of the supplied lecture transcripts, not a reproduction of every discretionary chart decision or a claim of profitability.
+Scope: Binance BTCUSDT spot OHLCV. The research runner compares separate 15-minute baseline and 5-minute execution variants over the same historical period. The 5-minute variant enables the Lecture 6 15M POI -> first 5M swing MSS -> 5M FVG retest path. This is an explicit mechanical approximation of the supplied lecture transcripts, not a reproduction of every discretionary chart decision or a claim of profitability.
 
 ## Lecture-to-rule mapping
 
@@ -100,7 +100,7 @@ Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute
 3. Daily dealing range is the high/low of the latest 20 completed Daily candles. This is a transparent rolling proxy, not a claim to reproduce every liquidity-anchored dealing range example.
 4. POI retest uses the first fresh touch of the block range followed by a directional close beyond its midpoint. A prior touch or close through the far edge consumes/invalidates the block; a later revisit is not treated as a fresh retest. Because rejection is only known at candle close, entry is at the next execution-bar open; no retrospective midpoint fill is credited. IDM and BOS/CHoCH sweep entries also execute at the next execution-bar open. The 5M validation runner scales time windows in hours rather than reusing 15M candle counts.
 5. Stops are beyond the full block or sweep extreme plus 0.10×ATR(14). Targets use the nearest known forward liquidity/range boundary. Minimum planned R:R is 1.5, and actual R:R is rechecked using the next-bar open; gaps that destroy the required R:R are rejected.
-6. Same-candle stop/target ambiguity resolves stop-first. Stop gaps fill at the worse opening price. Maximum holding period is 96 15M bars.
+6. Same-candle stop/target ambiguity resolves stop-first. Stop gaps fill at the worse opening price. Maximum holding period is held constant at 24 hours: 96 bars for 15M execution and 288 bars for 5M execution. Entry/IDM/retest wait windows are scaled by bar duration so the timeframe comparison does not accidentally change the clock horizon.
 7. Fees and slippage are deducted from every simulated trade. High cost relative to stop-risk is a diagnostic, not a blanket filter. Fee sensitivity is reported at 2/5/10 bps per side with configured slippage held constant. Fixed ₹10,000 notional P&L is additive across trades, not compounded; profit factor is undefined (null) when there are no losing trades.
 8. Each module gets independent Research/Validation/Test metrics. A deterministic one-position portfolio comparator resolves same-candle signal collisions by fixed priority. Chronological 60/20/20 segments are diagnostics, not proof of edge.
 9. No parameters are optimised against the final test segment.
@@ -115,7 +115,8 @@ Scope: Binance BTCUSDT spot OHLCV. The original research baseline uses 15-minute
 - The external-sweep first-swing CHoCH is a deterministic approximation; verify the exact swing anchor against the lecture chart examples.
 - Verify exact Mitigation and Reclaim candle-selection rules from complete video examples.
 - Verify the exact liquidity-event anchors for Dealing Range and Last Line of Defence.
-- Compare the 5M lower-timeframe POI refinement with the 15M baseline. 1M entry refinement remains untested because no 1M source candles are used.
+- The first 5M versus 15M comparison is now included in the research workflow. 1M entry refinement remains untested because no 1M source candles are used.
+- Direction reversal is included only as a paired diagnostic: it retains each original signal timestamp and context while mirroring stop/target distances around the actual modeled entry. It is not eligible for promotion unless it passes separate train/validation/test and regime stability gates.
 - Verify exact Killzone/Asian-range/CBDR session boundaries and timezone against the full Lecture 10 video before adding any hard session filters.
 - The OTE band currently uses the 20-day dealing-range proxy; validate the correct impulse-leg anchor and OTE direction before treating it as a true entry model.
 - Review the new parent-timeframe alignment ablation against the weighted-fractal diagnostic; neither numerical threshold is specified by the lecturer.

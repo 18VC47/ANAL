@@ -1215,14 +1215,22 @@ def _market_sweep_signal(candles, structure, bias, index, side, stop_extreme,
 
 
 def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
-                               setup, start_index=None, max_wait=32,
-                               stop_extreme=None, min_rr=1.5, confluences=None):
+                                setup, start_index=None, max_wait=32,
+                                stop_extreme=None, min_rr=1.5, confluences=None,
+                                reject_counts=None):
     """Find the first fresh POI touch with a directional rejection close.
 
     A zone is not reusable after it has already been touched or invalidated.
     Entry remains the next bar open because the rejection is only knowable at
-    the confirming candle's close.
+    the confirming candle's close. Optional reject_counts records why a
+    candidate was rejected without changing the signal rules.
     """
+    def reject(reason):
+        if reject_counts is not None:
+            key = f"htf_retest_reject_{reason}"
+            reject_counts[key] = reject_counts.get(key, 0) + 1
+        return None
+
     created = int(zone["created_index"])
     start = max(created + 1, start_index or 0)
     end = min(len(candles) - 1, start + max_wait)
@@ -1236,10 +1244,10 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         close = _v(prior, "c")
         invalid = close < zone_low if side == "LONG" else close > zone_high
         if invalid:
-            return None
+            return reject("consumed_invalid_before_window")
         touched_before = _v(prior, "l") <= zone_high and _v(prior, "h") >= zone_low
         if touched_before:
-            return None
+            return reject("consumed_touch_before_window")
 
     for i in range(start, end + 1):
         ctx = bias["contexts"][i]
@@ -1247,7 +1255,7 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         close = _v(bar, "c")
         invalid = close < zone_low if side == "LONG" else close > zone_high
         if invalid:
-            return None
+            return reject("invalidated_before_first_touch")
         touched = _v(bar, "l") <= zone_high and _v(bar, "h") >= zone_low
         if not touched:
             continue
@@ -1256,14 +1264,14 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         # Use only the first touch. A later revisit after a failed first test
         # must not be cherry-picked as a fresh POI reaction.
         if not rejection:
-            return None
+            return reject("first_touch_no_rejection")
         if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
-            return None
+            return reject("bias_mismatch_at_retest")
         if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
-            return None
+            return reject("h4_structure_conflict_at_retest")
         atr = atr_series(candles[max(0, i - 30):i + 1])[-1]
         if atr is None or atr <= 0:
-            return None
+            return reject("atr_unavailable_at_retest")
         buffer = 0.10 * atr
         if side == "LONG":
             stop = min(zone_low, stop_extreme) - buffer if stop_extreme is not None else zone_low - buffer
@@ -1273,8 +1281,16 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         risk = entry - stop if side == "LONG" else stop - entry
         reward = target - entry if side == "LONG" and target is not None else (
             entry - target if side == "SHORT" and target is not None else 0)
-        if target is None or risk <= 0 or reward / risk < min_rr:
-            return None
+        if target is None:
+            return reject("no_liquidity_target")
+        if risk <= 0:
+            return reject("non_positive_risk")
+        if reward / risk < min_rr:
+            return reject("rr_below_minimum")
+        if reject_counts is not None:
+            reject_counts["htf_retest_signal_created"] = reject_counts.get(
+                "htf_retest_signal_created", 0
+            ) + 1
         return {
             "signal_index": i, "side": side, "entry_mode": "NEXT_OPEN_AFTER_REJECTION",
             "entry_reference": entry, "stop": stop, "target": target,
@@ -1286,12 +1302,12 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
             "bias": ctx["bias"], "block_type": zone.get("kind"),
             "premium_discount": ctx.get("premium_discount"),
             "pd_aligned": _pd_location_aligned(ctx, side),
-        **_signal_context_tags(ctx, side),
+            **_signal_context_tags(ctx, side),
             "confluences": confluences or [],
             "zone_created_index": created,
             "zone_source_index": zone.get("source_index"),
         }
-    return None
+    return reject("no_touch_in_retest_window")
 
 
 def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
@@ -1334,6 +1350,8 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             "source_index": int(fvg["created_index"]),
         })
     zones.sort(key=lambda z: (z["created_index"], z["kind"], z["low"]))
+    for zone in zones:
+        diagnostics[f"htf_poi_zone_{zone['kind'].lower()}"] += 1
 
     base_close_times = [int(c["close_t"]) for c in candles]
     short_highs = structure["short_highs"]
@@ -1342,6 +1360,7 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
     low_pos = [int(p["index"]) for p in short_lows]
     signals = []
     touched_count = mss_count = fvg_count = 0
+    diagnostics = defaultdict(int)
 
     for zone in zones:
         created = int(zone["created_index"])
@@ -1350,28 +1369,35 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
         # A 15m POI is actionable only after its creation candle has closed.
         first_ltf = bisect_right(base_close_times, int(htf[created]["close_t"]))
         if first_ltf >= len(candles):
+            diagnostics["htf_poi_no_ltf_bar_after_creation"] += 1
             continue
         side = zone["side"]
         expected_bias = "BULLISH" if side == "LONG" else "BEARISH"
         touch_index = None
+        touch_failure = "htf_poi_no_touch_within_wait"
         search_end = min(len(candles) - 1, first_ltf + poi_wait)
         for i in range(first_ltf, search_end + 1):
             bar = candles[i]
             close = _v(bar, "c")
             invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
             if invalid:
+                touch_failure = "htf_poi_invalidated_before_touch"
                 break
             touched = _v(bar, "l") <= zone["high"] and _v(bar, "h") >= zone["low"]
             if not touched:
                 continue
             ctx = bias["contexts"][i]
-            if (ctx.get("bias") != expected_bias
-                    or ctx.get("h4_structure") not in ("NEUTRAL", expected_bias)):
+            if ctx.get("bias") != expected_bias:
+                touch_failure = "htf_poi_touch_bias_conflict"
+                break
+            if ctx.get("h4_structure") not in ("NEUTRAL", expected_bias):
+                touch_failure = "htf_poi_touch_4h_conflict"
                 break
             touch_index = i
             touched_count += 1
             break
         if touch_index is None:
+            diagnostics[touch_failure] += 1
             continue
 
         # Guardeer's LTF entry refinement: first post-touch swing, then its
@@ -1380,29 +1406,39 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
         pivot_indices = high_pos if side == "LONG" else low_pos
         pivot_pos = bisect_right(pivot_indices, touch_index)
         if pivot_pos >= len(pivots):
+            diagnostics["htf_ltf_no_post_touch_swing"] += 1
             continue
         pivot = pivots[pivot_pos]
         if int(pivot["confirm_index"]) <= touch_index:
+            diagnostics["htf_ltf_post_touch_swing_not_confirmed_after_touch"] += 1
             continue
         if int(pivot["confirm_index"]) > touch_index + sweep_wait:
+            diagnostics["htf_ltf_post_touch_swing_confirmation_too_late"] += 1
             continue
 
         mss_index = None
+        mss_failure = "htf_ltf_mss_not_found_within_wait"
         for i in range(int(pivot["confirm_index"]) + 1,
                        min(len(candles), touch_index + sweep_wait + 1)):
             bar = candles[i]
             close = _v(bar, "c")
             invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
             if invalid:
+                mss_failure = "htf_ltf_poi_invalidated_before_mss"
                 break
             broken = close > float(pivot["price"]) if side == "LONG" else close < float(pivot["price"])
             if broken:
                 ctx = bias["contexts"][i]
-                if (ctx.get("bias") == expected_bias
-                        and ctx.get("h4_structure") in ("NEUTRAL", expected_bias)):
+                if ctx.get("bias") != expected_bias:
+                    mss_failure = "htf_ltf_mss_bias_conflict"
+                elif ctx.get("h4_structure") not in ("NEUTRAL", expected_bias):
+                    mss_failure = "htf_ltf_mss_4h_conflict"
+                else:
                     mss_index = i
+                    mss_failure = None
                 break
         if mss_index is None:
+            diagnostics[mss_failure] += 1
             continue
         mss_count += 1
 
@@ -1411,7 +1447,9 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             if f["side"] == side and touch_index < int(f["created_index"]) <= mss_index
         ]
         if not candidates:
+            diagnostics["htf_ltf_no_fvg_between_touch_and_mss"] += 1
             continue
+        diagnostics["htf_ltf_fvg_candidates_for_retest"] += len(candidates)
         # Select the latest causal FVG that formed during the displacement.
         fvg = max(candidates, key=lambda x: int(x["created_index"]))
         fvg_count += 1
@@ -1428,6 +1466,7 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             stop_extreme=zone["low"] if side == "LONG" else zone["high"],
             min_rr=min_rr,
             confluences=["HTF_POI_" + zone["kind"], "LTF_MSS", "LTF_FVG"],
+            reject_counts=diagnostics,
         )
         if signal:
             signal.update({
@@ -1448,6 +1487,7 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
         "htf_ltf_mss": mss_count,
         "htf_fvg_candidates": fvg_count,
         "htf_ltf_signals": len(signals),
+        **dict(diagnostics),
     }
 
 

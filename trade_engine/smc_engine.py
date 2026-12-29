@@ -1492,6 +1492,273 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
 
 
 
+def _first_zone_rejection(candles, zone, side, start_index, max_wait):
+    """Return the first fresh touch that actually rejects from an HTF POI.
+
+    A touch without a directional close consumes the POI. This models the
+    Lecture 6 sequence: the higher-timeframe candle must reject first; only
+    then may the lower-timeframe MSS search begin.
+    """
+    end = min(len(candles) - 1, int(start_index) + int(max_wait))
+    midpoint = float(zone["mid"])
+    low, high = float(zone["low"]), float(zone["high"])
+    for i in range(int(start_index), end + 1):
+        candle = candles[i]
+        close = _v(candle, "c")
+        invalid = close < low if side == "LONG" else close > high
+        if invalid:
+            return None, "invalidated_before_first_touch"
+        touched = _v(candle, "l") <= high and _v(candle, "h") >= low
+        if not touched:
+            continue
+        rejected = (
+            close > midpoint and close > _v(candle, "o")
+            if side == "LONG"
+            else close < midpoint and close < _v(candle, "o")
+        )
+        if not rejected:
+            return None, "first_touch_no_rejection"
+        return i, None
+    return None, "no_touch_within_wait"
+
+
+def _find_1h_rejection_5m_mss_fvg_limit_signals(
+    candles, structure, bias, ltf_fvgs,
+    min_rr=1.5, mss_wait=72, retest_wait=96, poi_wait_hours=24,
+):
+    """BTC hierarchy ablation: 4H direction -> 1H POI rejection -> 5M MSS -> FVG midpoint limit.
+
+    The prior 15m->5m touch-only path remains a diagnostic proxy. This path
+    follows Lecture 8's BTC 4H/1H mapping and Lecture 6's requirement that
+    the parent POI candle reject before the lower-timeframe first-swing MSS.
+    The midpoint limit is an explicit execution assumption for "entry on FVG".
+    """
+    diagnostics = defaultdict(int)
+    if len(candles) < 2:
+        return [], {"h1_ltf_status": "INSUFFICIENT_DATA"}
+    base_minutes = int(round((int(candles[1]["t"]) - int(candles[0]["t"])) / 60000))
+    if base_minutes != 5:
+        return [], {
+            "h1_ltf_status": "REQUIRES_5M_EXECUTION",
+            "h1_poi_zones": 0, "h1_parent_rejections": 0,
+            "h1_ltf_mss": 0, "h1_ltf_fvg_candidates": 0,
+            "h1_ltf_limit_signals": 0,
+        }
+
+    h1 = aggregate_intraday(candles, 60, base_minutes=base_minutes)
+    if len(h1) < 20:
+        return [], {"h1_ltf_status": "INSUFFICIENT_1H_HISTORY"}
+
+    h1_structure = map_structure(h1)
+    h1_fvgs = detect_fvgs(h1)
+    h1_obs = detect_order_blocks(h1, h1_structure, h1_fvgs)
+    zones = []
+    for block in h1_obs:
+        zones.append({
+            "kind": "H1_" + str(block["kind"]),
+            "side": block["side"], "low": float(block["low"]),
+            "high": float(block["high"]), "mid": float(block["mid"]),
+            "created_index": int(block["created_index"]),
+            "source_index": int(block.get("source_index", block["created_index"])),
+        })
+    for fvg in h1_fvgs:
+        zones.append({
+            "kind": "H1_FVG",
+            "side": fvg["side"], "low": float(fvg["low"]),
+            "high": float(fvg["high"]), "mid": float(fvg["mid"]),
+            "created_index": int(fvg["created_index"]),
+            "source_index": int(fvg["created_index"]),
+        })
+    zones.sort(key=lambda z: (z["created_index"], z["kind"], z["low"]))
+    diagnostics["h1_poi_zones"] = len(zones)
+    for zone in zones:
+        diagnostics[f"h1_poi_zone_{zone['kind'].lower()}"] += 1
+
+    base_close_times = [int(c["close_t"]) for c in candles]
+    short_highs = structure["short_highs"]
+    short_lows = structure["short_lows"]
+    high_indices = [int(p["index"]) for p in short_highs]
+    low_indices = [int(p["index"]) for p in short_lows]
+    signals = []
+    wait_h1_bars = max(1, int(poi_wait_hours))
+
+    for zone in zones:
+        created = int(zone["created_index"])
+        if created < 0 or created >= len(h1):
+            diagnostics["h1_poi_bad_creation_index"] += 1
+            continue
+        side = zone["side"]
+        expected = "BULLISH" if side == "LONG" else "BEARISH"
+
+        parent_rejection_index, rejection_failure = _first_zone_rejection(
+            h1, zone, side, created + 1, wait_h1_bars
+        )
+        if parent_rejection_index is None:
+            diagnostics[f"h1_parent_{rejection_failure}"] += 1
+            continue
+        diagnostics["h1_parent_rejections"] += 1
+
+        # Begin LTF mapping only after the complete 1H rejection candle closes.
+        first_ltf = bisect_right(
+            base_close_times, int(h1[parent_rejection_index]["close_t"])
+        )
+        if first_ltf >= len(candles):
+            diagnostics["h1_parent_no_ltf_bar_after_rejection"] += 1
+            continue
+
+        parent_context = bias["contexts"][first_ltf]
+        if parent_context.get("h4_structure") != expected:
+            diagnostics["h1_parent_4h_direction_conflict"] += 1
+            continue
+
+        # The very first post-rejection short-term swing is the MSS reference.
+        pivots = short_highs if side == "LONG" else short_lows
+        pivot_indices = high_indices if side == "LONG" else low_indices
+        pivot_pos = bisect_right(pivot_indices, first_ltf)
+        if pivot_pos >= len(pivots):
+            diagnostics["h1_ltf_no_first_post_rejection_swing"] += 1
+            continue
+        pivot = pivots[pivot_pos]
+        if int(pivot["confirm_index"]) <= first_ltf:
+            diagnostics["h1_ltf_first_swing_not_confirmed_after_rejection"] += 1
+            continue
+        if int(pivot["confirm_index"]) > first_ltf + mss_wait:
+            diagnostics["h1_ltf_first_swing_confirmation_too_late"] += 1
+            continue
+
+        mss_index = None
+        mss_failure = "h1_ltf_first_swing_not_broken"
+        for i in range(int(pivot["confirm_index"]) + 1,
+                       min(len(candles), first_ltf + mss_wait + 1)):
+            bar = candles[i]
+            close = _v(bar, "c")
+            invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
+            if invalid:
+                mss_failure = "h1_ltf_parent_poi_invalidated_before_mss"
+                break
+            broken = close > float(pivot["price"]) if side == "LONG" else close < float(pivot["price"])
+            if broken:
+                ctx = bias["contexts"][i]
+                if ctx.get("h4_structure") != expected:
+                    mss_failure = "h1_ltf_4h_direction_conflict_at_mss"
+                else:
+                    mss_index = i
+                    mss_failure = None
+                break
+        if mss_index is None:
+            diagnostics[mss_failure] += 1
+            continue
+        diagnostics["h1_ltf_mss"] += 1
+
+        candidates = [
+            f for f in ltf_fvgs
+            if f["side"] == side
+            and first_ltf < int(f["created_index"]) <= mss_index
+        ]
+        if not candidates:
+            diagnostics["h1_ltf_no_fvg_after_rejection_before_mss"] += 1
+            continue
+        diagnostics["h1_ltf_fvg_candidate_total"] += len(candidates)
+        fvg = max(candidates, key=lambda x: int(x["created_index"]))
+        diagnostics["h1_ltf_fvg_candidate_selected"] += 1
+        entry_limit = float(fvg["mid"])
+
+        # A midpoint already traded before MSS is consumed; do not reuse it.
+        pre_mss_touch = any(
+            _v(candles[k], "l") <= entry_limit <= _v(candles[k], "h")
+            for k in range(int(fvg["created_index"]) + 1, mss_index + 1)
+        )
+        if pre_mss_touch:
+            diagnostics["h1_ltf_fvg_midpoint_consumed_before_mss"] += 1
+            continue
+
+        retest_end = min(len(candles) - 1, mss_index + retest_wait)
+        limit_bar = None
+        retest_failure = "h1_ltf_fvg_midpoint_not_retested"
+        for i in range(mss_index + 1, retest_end + 1):
+            bar = candles[i]
+            close = _v(bar, "c")
+            poi_invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
+            if poi_invalid:
+                retest_failure = "h1_ltf_parent_poi_invalidated_before_fvg_retest"
+                break
+            fvg_invalid = close < float(fvg["low"]) if side == "LONG" else close > float(fvg["high"])
+            if fvg_invalid:
+                retest_failure = "h1_ltf_fvg_invalidated_before_midpoint_retest"
+                break
+            if _v(bar, "l") <= entry_limit <= _v(bar, "h"):
+                limit_bar = i
+                break
+        if limit_bar is None:
+            diagnostics[retest_failure] += 1
+            continue
+
+        ctx = bias["contexts"][limit_bar]
+        if ctx.get("h4_structure") != expected:
+            diagnostics["h1_ltf_4h_direction_conflict_at_fvg_retest"] += 1
+            continue
+        atr = atr_series(candles[max(0, limit_bar - 30):limit_bar + 1])[-1]
+        if atr is None or atr <= 0:
+            diagnostics["h1_ltf_atr_unavailable"] += 1
+            continue
+        buffer = 0.10 * atr
+        stop = (
+            float(zone["low"]) - buffer
+            if side == "LONG"
+            else float(zone["high"]) + buffer
+        )
+        target = _nearest_liquidity_target(
+            candles, structure, ctx, limit_bar, side, entry_limit
+        )
+        risk = entry_limit - stop if side == "LONG" else stop - entry_limit
+        reward = (
+            target - entry_limit if side == "LONG" and target is not None
+            else entry_limit - target if side == "SHORT" and target is not None
+            else 0.0
+        )
+        if target is None:
+            diagnostics["h1_ltf_no_liquidity_target"] += 1
+            continue
+        if risk <= 0:
+            diagnostics["h1_ltf_non_positive_risk"] += 1
+            continue
+        if reward / risk < min_rr:
+            diagnostics["h1_ltf_rr_below_minimum"] += 1
+            continue
+
+        signal = {
+            "signal_index": limit_bar, "side": side,
+            "entry_mode": "LIMIT_POI_MID", "entry_limit": entry_limit,
+            "entry_reference": entry_limit, "stop": stop, "target": target,
+            "planned_rr": round(reward / risk, 3),
+            "poi_module": "POI_1H_REJECTION_5M_MSS_FVG_LIMIT",
+            "setup": "1H_POI_REJECTION_5M_FIRST_SWING_MSS_FVG_MIDPOINT_LIMIT",
+            "liquidity_source": "1H_POI_REJECTION",
+            "liquidity_level": zone["mid"], "bias": ctx.get("bias"),
+            "block_type": zone["kind"],
+            "premium_discount": ctx.get("premium_discount"),
+            "pd_aligned": _pd_location_aligned(ctx, side),
+            **_signal_context_tags(ctx, side),
+            "confluences": ["4H_DIRECTION", "1H_POI_REJECTION",
+                            "5M_FIRST_SWING_MSS", "5M_FVG_MIDPOINT"],
+            "htf_poi_type": zone["kind"],
+            "htf_poi_created_index": created,
+            "htf_poi_source_index": zone.get("source_index"),
+            "htf_poi_rejection_index": parent_rejection_index,
+            "ltf_mss_index": mss_index,
+            "ltf_mss_swing_index": int(pivot["index"]),
+            "ltf_fvg_created_index": int(fvg["created_index"]),
+            "macro_bias_aligned": ctx.get("bias") == expected,
+        }
+        signals.append(signal)
+        diagnostics["h1_ltf_limit_signals"] += 1
+
+    return signals, {
+        "h1_ltf_status": "COMPLETED",
+        **dict(diagnostics),
+    }
+
+
 def _zone_fresh_through(candles, zone, side, end_index):
     """True only when a zone has not been touched or closed through by end_index."""
     created = int(zone["created_index"])

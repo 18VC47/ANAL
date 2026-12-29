@@ -1350,6 +1350,7 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             "source_index": int(fvg["created_index"]),
         })
     zones.sort(key=lambda z: (z["created_index"], z["kind"], z["low"]))
+    diagnostics = defaultdict(int)
     for zone in zones:
         diagnostics[f"htf_poi_zone_{zone['kind'].lower()}"] += 1
 
@@ -1360,7 +1361,6 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
     low_pos = [int(p["index"]) for p in short_lows]
     signals = []
     touched_count = mss_count = fvg_count = 0
-    diagnostics = defaultdict(int)
 
     for zone in zones:
         created = int(zone["created_index"])

@@ -1579,6 +1579,14 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
     short_lows = structure["short_lows"]
     high_indices = [int(p["index"]) for p in short_highs]
     low_indices = [int(p["index"]) for p in short_lows]
+    fvgs_by_side = {
+        side: [f for f in ltf_fvgs if f["side"] == side]
+        for side in ("LONG", "SHORT")
+    }
+    fvg_indices_by_side = {
+        side: [int(f["created_index"]) for f in items]
+        for side, items in fvgs_by_side.items()
+    }
     signals = []
     wait_h1_bars = max(1, int(poi_wait_hours))
 
@@ -1650,11 +1658,11 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             continue
         diagnostics["h1_ltf_mss"] += 1
 
-        candidates = [
-            f for f in ltf_fvgs
-            if f["side"] == side
-            and first_ltf < int(f["created_index"]) <= mss_index
-        ]
+        fvg_sequence = fvgs_by_side[side]
+        fvg_indices = fvg_indices_by_side[side]
+        fvg_left = bisect_right(fvg_indices, first_ltf)
+        fvg_right = bisect_right(fvg_indices, mss_index)
+        candidates = fvg_sequence[fvg_left:fvg_right]
         if not candidates:
             diagnostics["h1_ltf_no_fvg_after_rejection_before_mss"] += 1
             continue

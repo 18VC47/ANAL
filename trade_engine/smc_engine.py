@@ -2017,6 +2017,8 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         risk_notional = min(100.0 / max(risk / entry, 1e-12), 10000.0)
         trades.append({
             **{k: s[k] for k in ("side", "setup", "poi_module", "liquidity_source", "bias")},
+            "direction_reversed": bool(s.get("direction_reversed", False)),
+            "direction_reversed_from": s.get("direction_reversed_from"),
             "block_type": s.get("block_type"),
             "confluences": "|".join(s.get("confluences", [])),
             **{key: s.get(key) for key in (

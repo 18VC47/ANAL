@@ -715,7 +715,8 @@ def test_simulator_keeps_direction_reversal_origin_in_trade_record():
 
 
 def test_htf_poi_requires_rejection_on_its_first_touch():
-    candles = [bar(i, 100, 100.5, 99.5, 100) for i in range(6)]
+    # Pre-touch candles stay fully above the bullish POI.
+    candles = [bar(i, 103, 104, 102, 103) for i in range(6)]
     zone = {"low": 99.0, "high": 101.0, "mid": 100.0}
 
     # First touch closes red, so the POI is consumed even though a later bar

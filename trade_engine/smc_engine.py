@@ -2110,7 +2110,8 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             add(signal)
             stage_counts["poi5_signals"] += 1
 
-    # Lecture 6 refinement: 15m POI tap -> first 5m swing MSS -> 5m FVG retest.
+    # Experimental proxy: raw 15m POI touch -> first 5m swing MSS -> FVG retest.
+    # Kept for comparison; it does not require the parent 15m candle to reject first.
     htf_ltf_signals, htf_ltf_diagnostics = _find_htf_ltf_mss_fvg_signals(
         candles, structure, bias, fvgs,
         min_rr=min_rr,
@@ -2121,6 +2122,19 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     for signal in htf_ltf_signals:
         add(signal)
     stage_counts.update(htf_ltf_diagnostics)
+
+    # BTC hierarchy experiment: 4H direction -> 1H parent POI rejection ->
+    # first 5m swing MSS -> 5m FVG midpoint limit. Separate from the proxy above.
+    h1_ltf_signals, h1_ltf_diagnostics = _find_1h_rejection_5m_mss_fvg_limit_signals(
+        candles, structure, bias, fvgs,
+        min_rr=min_rr,
+        mss_wait=sweep_wait,
+        retest_wait=retest_wait,
+        poi_wait_hours=24,
+    )
+    for signal in h1_ltf_signals:
+        add(signal)
+    stage_counts.update(h1_ltf_diagnostics)
 
     diagnostics = {
         "module_candidate_counts": dict(module_counts),
@@ -2530,6 +2544,7 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "POI4_BOS_CHOCH_SWEEP", "POI5_EXTERNAL_SWEEP_MSS_RETEST",
         "ADV_AOB_RETEST", "ADV_MITIGATION_RETEST",
         "ADV_BREAKER_RETEST", "ADV_REJECTION_RETEST", "ADV_RECLAIM_RETEST",
+        "POI_1H_REJECTION_5M_MSS_FVG_LIMIT",
     ]
     by_module = {name: [] for name in module_names}
     for signal in signals:
@@ -2574,7 +2589,8 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     priority = [
         "POI1_IDM_SWEEP", "POI5_EXTERNAL_SWEEP_MSS_RETEST",
         "POI4_BOS_CHOCH_SWEEP", "POI2_FIRST_OB_BEYOND_IDM",
-        "POI3_LAST_OB_BEFORE_CHOCH", "ADV_RECLAIM_RETEST", "ADV_BREAKER_RETEST",
+        "POI3_LAST_OB_BEFORE_CHOCH", "POI_1H_REJECTION_5M_MSS_FVG_LIMIT",
+        "ADV_RECLAIM_RETEST", "ADV_BREAKER_RETEST",
         "ADV_MITIGATION_RETEST", "ADV_REJECTION_RETEST", "ADV_AOB_RETEST",
     ]
     rank = {name: i for i, name in enumerate(priority)}

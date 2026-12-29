@@ -6,7 +6,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
-    _last_opposing_block_before_choch, _select_first_fresh_ob_beyond_idm,
+    _first_zone_rejection, _last_opposing_block_before_choch,
+    _select_first_fresh_ob_beyond_idm,
     _zone_fresh_through, _daily_narrative_destination, _hierarchical_context_tags,
     _index_daily_zone_first_touches,
     _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
@@ -713,6 +714,25 @@ def test_simulator_keeps_direction_reversal_origin_in_trade_record():
     assert trade["direction_reversed_from"] == "LONG"
 
 
+def test_htf_poi_requires_rejection_on_its_first_touch():
+    candles = [bar(i, 100, 100.5, 99.5, 100) for i in range(6)]
+    zone = {"low": 99.0, "high": 101.0, "mid": 100.0}
+
+    # First touch closes red, so the POI is consumed even though a later bar
+    # would have produced a bullish rejection.
+    candles[2] = bar(2, 101.2, 101.5, 100.2, 100.8)
+    candles[3] = bar(3, 100.0, 102.0, 100.5, 101.5)
+    index, reason = _first_zone_rejection(candles, zone, "LONG", 1, 4)
+    assert index is None
+    assert reason == "first_touch_no_rejection"
+
+    # A directional close from the first touch is accepted.
+    candles[2] = bar(2, 100.0, 102.0, 100.5, 101.5)
+    index, reason = _first_zone_rejection(candles, zone, "LONG", 1, 4)
+    assert index == 2
+    assert reason is None
+
+
 def test_5m_backtest_enables_lecture6_15m_poi_to_5m_mss_path():
     candles = []
     previous = 100.0
@@ -728,3 +748,4 @@ def test_5m_backtest_enables_lecture6_15m_poi_to_5m_mss_path():
     assert report["timeframe"] == "5m"
     assert report["max_hold_bars"] == 288
     assert report["diagnostics"]["stage_counts"]["htf_ltf_status"] == "COMPLETED"
+    assert report["diagnostics"]["stage_counts"]["h1_ltf_status"] == "COMPLETED"

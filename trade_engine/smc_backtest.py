@@ -77,6 +77,7 @@ def main():
         "htf_poi_touch_index", "ltf_mss_index", "ltf_mss_swing_index",
         "ltf_fvg_created_index", "idm_index", "idm_level", "sweep_index",
         "zone_created_index", "zone_source_index",
+        "direction_reversed", "direction_reversed_from",
         "daily_narrative_side", "narrative_aligned", "parent_timeframe_context_aligned",
         "hierarchical_context_state", "hierarchy_countertrend_frames",
         "fractal_trend_signature", "ote_aligned",
@@ -99,6 +100,17 @@ def main():
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(pd_filtered_trades)
+
+    reverse_trades = [
+        trade
+        for segment_trades in report["direction_reversal_diagnostic"]["trades"].values()
+        for trade in segment_trades
+    ]
+    reverse_csv_path = out_dir / "smc_reversed_trades.csv"
+    with reverse_csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(reverse_trades)
 
     def brief(stats):
         keys = (
@@ -134,6 +146,8 @@ def main():
             for module, data in report["strategies"].items()
         },
         "pd_filtered_segments": report["pd_filtered_segments"],
+        "direction_reversal_test": report["direction_reversal_diagnostic"]["segments"]["test"],
+        "reverse_trades_csv": str(reverse_csv_path),
         "pd_filtered_fee_sensitivity_test_segment": report["pd_filtered_fee_sensitivity_test_segment"],
         "fee_sensitivity_test_segment": report["fee_sensitivity_test_segment"],
         "fill_audit": {

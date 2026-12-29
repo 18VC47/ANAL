@@ -267,6 +267,30 @@ def test_poi_retest_requires_first_fresh_touch_and_directional_rejection():
     assert no_later_revisit is None
 
 
+def test_poi_retest_diagnostics_explain_no_touch_without_changing_signal_result():
+    candles = [bar(i, 105, 106, 104, 105) for i in range(4)]
+    structure = {"short_highs": [], "short_lows": []}
+    bias = {"contexts": [
+        {"bias": "BULLISH", "h4_structure": "BULLISH",
+         "pdh": 110, "pdl": 90, "dealing_range_high": 110,
+         "dealing_range_low": 90}
+        for _ in candles
+    ]}
+    zone = {"low": 99, "high": 101, "mid": 100,
+            "created_index": 0, "source_index": 0, "kind": "HTF_FVG"}
+    diagnostics = {}
+
+    signal = _first_limit_retest_signal(
+        candles, structure, bias, zone, "LONG", "POI_HTF_LTF_MSS_FVG",
+        "HTF_POI_TAP_FIRST_LTF_SWING_MSS_FVG_RETEST",
+        start_index=1, max_wait=2, min_rr=1.0,
+        reject_counts=diagnostics,
+    )
+
+    assert signal is None
+    assert diagnostics == {"htf_retest_reject_no_touch_in_retest_window": 1}
+
+
 def test_simulate_rr_threshold_is_configurable_and_reports_1000_inr_notional():
     candles = [
         bar(0, 100, 101, 99, 100),

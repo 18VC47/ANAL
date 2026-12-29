@@ -672,6 +672,23 @@ def test_direction_reversal_mirrors_stop_target_about_actual_entry():
     assert inverse_short["planned_rr"] == 1.5
 
 
+def test_simulator_keeps_direction_reversal_origin_in_trade_record():
+    candles = [
+        bar(0, 100, 101, 99, 100),
+        bar(1, 102, 103, 101, 102),
+        bar(2, 102, 103, 100, 102),
+    ]
+    signal = {
+        "signal_index": 0, "side": "SHORT", "stop": 104, "target": 98,
+        "setup": "REVERSE_DIAGNOSTIC", "poi_module": "POI1",
+        "liquidity_source": "PDL", "bias": "BULLISH",
+        "direction_reversed": True, "direction_reversed_from": "LONG",
+    }
+    trade = _simulate(candles, [signal], max_hold=2)[0]
+    assert trade["direction_reversed"] is True
+    assert trade["direction_reversed_from"] == "LONG"
+
+
 def test_5m_backtest_enables_lecture6_15m_poi_to_5m_mss_path():
     candles = []
     previous = 100.0

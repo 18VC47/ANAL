@@ -912,9 +912,10 @@ def test_bias_context_exposes_causal_fractal_narrative_and_ote_proxy():
 def test_poi3_block_is_consumed_if_it_was_tapped_before_choch_confirmation():
     candles = [bar(i, 100, 101, 99, 100) for i in range(10)]
     candles[6] = bar(6, 100.5, 101.0, 98.0, 99.0)  # source opposing candle
-    candles[7] = bar(7, 100.5, 102.5, 97.5, 101.8)  # separate outside-bar retest
-    candles[8] = bar(8, 101.8, 103.0, 101.0, 102.5)  # CHoCH confirmation
-    event = {"kind": "CHOCH_UP", "index": 8, "side": "LONG"}
+    candles[7] = bar(7, 101.5, 102.5, 101.2, 102.0)  # full departure beyond block
+    candles[8] = bar(8, 100.0, 102.5, 98.5, 101.5)  # later retest after departure
+    candles[9] = bar(9, 101.5, 103.0, 101.0, 102.5)  # CHoCH confirmation
+    event = {"kind": "CHOCH_UP", "index": 9, "side": "LONG"}
     block = _last_opposing_block_before_choch(candles, event, [])
     assert block is not None
     assert block["source_index"] == 6

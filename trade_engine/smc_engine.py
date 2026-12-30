@@ -1630,7 +1630,7 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             if invalid:
                 touch_failure = "htf_poi_invalidated_before_touch"
                 break
-            touched = _v(bar, "l") <= zone["high"] and _v(bar, "h") >= zone["low"]
+            touched = _v(bar, "l") <= zone.get("entry_high", zone["high"]) and _v(bar, "h") >= zone.get("entry_low", zone["low"])
             if not touched:
                 continue
             ctx = bias["contexts"][i]

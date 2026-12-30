@@ -972,8 +972,8 @@ def test_simulator_keeps_direction_reversal_origin_in_trade_record():
 
 def test_limit_retest_uses_refined_entry_region_not_outer_ob_range():
     candles = [bar(i, 103, 104, 102, 103) for i in range(40)]
-    candles[2] = bar(2, 102, 103, 101.5, 102.2)  # touches outer OB only
-    candles[3] = bar(3, 100.0, 101.5, 99.8, 101.2)  # touches refined overlap
+    candles[15] = bar(15, 102, 103, 101.5, 102.2)  # touches outer OB only
+    candles[16] = bar(16, 100.0, 101.5, 99.8, 101.2)  # touches refined overlap
 
     structure = {"short_highs": [], "short_lows": []}
     contexts = [
@@ -991,7 +991,7 @@ def test_limit_retest_uses_refined_entry_region_not_outer_ob_range():
         "ADV_AOB_RETEST", "OB_FVG_OVERLAP", start_index=2, max_wait=5,
     )
     assert signal is not None
-    assert signal["signal_index"] == 3
+    assert signal["signal_index"] == 16
     assert signal["entry_zone"] == [100.0, 101.0]
     assert signal["zone"] == [98.0, 103.0]
 

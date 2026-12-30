@@ -2045,6 +2045,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     sweeps = detect_liquidity_sweeps(candles, structure, bias)
     signals = []
     module_counts = defaultdict(int)
+    module_rejections = defaultdict(lambda: defaultdict(int))
     stage_counts = defaultdict(int)
 
     def add(signal):
@@ -2113,6 +2114,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                     ["AOB_WITHOUT_FVG"] if first_block["kind"] == "AOB" else ["OB_FVG"],
                     available_at=first_block["created_index"],
                 ),
+                reject_counts=module_rejections["POI2_FIRST_OB_BEYOND_IDM"],
             )
             add(signal)
             if signal:
@@ -2136,6 +2138,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                 ["OB_FVG"] if block["fvg_confluence"] else ["AOB_WITHOUT_FVG"],
                 available_at=event["index"],
             ),
+            reject_counts=module_rejections["POI3_LAST_OB_BEFORE_CHOCH"],
         )
         add(signal)
         if signal:
@@ -2292,6 +2295,9 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
 
     diagnostics = {
         "module_candidate_counts": dict(module_counts),
+        "module_rejection_counts": {
+            name: dict(counts) for name, counts in module_rejections.items()
+        },
         "stage_counts": dict(stage_counts),
         "fvg_count": len(fvgs), "bpr_count": len(bprs), "ob_count": len(obs),
         "aob_count": sum(1 for x in obs if x["kind"] == "AOB"),

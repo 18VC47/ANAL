@@ -1259,6 +1259,70 @@ def _first_external_sweep_choch(candles, structure, sweep, max_wait=32):
                 }
     return None
 
+def _external_sweep_poi_block(candles, sweep, mss, fvgs):
+    """Lecture-5/7 POI after external sweep and first-swing CHoCH.
+
+    Build a local, causal candle window from the liquidity sweep through the
+    MSS close, then reuse the shared opposing-candle/inside-bar/OB-FVG detector.
+    No arbitrary 8-candle lookback is imposed.
+    """
+    start = int(sweep["index"])
+    end = int(mss["index"])
+    if start < 0 or end <= start or end >= len(candles):
+        return None
+
+    window = candles[start:end + 1]
+    event_kind = "CHOCH_UP" if sweep["side"] == "LONG" else "CHOCH_DOWN"
+    event = {
+        "kind": event_kind, "index": len(window) - 1,
+        "side": sweep["side"], "level": float(mss["level"]),
+        "swing_index": int(mss["swing_index"]), "protected": False,
+    }
+    window_fvgs = []
+    for fvg in fvgs:
+        created = int(fvg["created_index"])
+        if start <= created <= end and fvg["side"] == sweep["side"]:
+            adjusted = dict(fvg)
+            adjusted["created_index"] = created - start
+            for key in ("first_index", "third_index"):
+                if adjusted.get(key) is not None:
+                    adjusted[key] = int(adjusted[key]) - start
+            window_fvgs.append(adjusted)
+
+    blocks = detect_order_blocks(window, {"events": [event]}, window_fvgs)
+    if not blocks:
+        return None
+    block = max(blocks, key=lambda x: int(x.get("source_index", -1)))
+
+    def absolute_fvg(fvg):
+        adjusted = dict(fvg)
+        adjusted["created_index"] = int(adjusted["created_index"]) + start
+        for key in ("first_index", "third_index"):
+            if adjusted.get(key) is not None:
+                adjusted[key] = int(adjusted[key]) + start
+        return adjusted
+
+    result = dict(block)
+    result["created_index"] = end
+    result["available_index"] = end
+    result["source_index"] = int(block["source_index"]) + start
+    result["source_end_index"] = int(block.get("source_end_index", block["source_index"])) + start
+    result["source_start_index"] = result["source_index"]
+    result["source_indices"] = [
+        int(index) + start for index in block.get(
+            "source_indices", range(block["source_index"], block.get("source_end_index", block["source_index"]) + 1)
+        )
+    ]
+    result["fvg_zones"] = [absolute_fvg(fvg) for fvg in block.get("fvg_zones", [])]
+    result["liquidity_source"] = sweep["source"]
+    result["liquidity_level"] = float(sweep["level"])
+    result["external_sweep_index"] = start
+    result["mss_index"] = end
+    result["mss_swing_index"] = int(mss["swing_index"])
+    result["rule_status"] = "EXTERNAL_SWEEP_FIRST_SWING_CHOCH_SOURCE_FAITHFUL_POI"
+    return result
+
+
 def detect_liquidity_sweeps(candles, structure, bias_context):
     """Wick-through + close-back sweeps of PDH/PDL, swing and EQH/EQL pools."""
     events = []
@@ -2581,67 +2645,44 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             min_rr=min_rr, confluences=["HTF_DAILY_SWEEP", "MSS"],
         ))
 
-    # POI 5: external PDH/PDL/EQH/EQL sweep, first post-sweep swing break, then POI retest.
+    # POI 5: external PDH/PDL/EQH/EQL sweep -> first post-sweep swing CHoCH
+    # -> source-faithful opposing OB/AOB with inside-bar and FVG lifecycle
+    # -> first fresh retest AFTER the MSS candle has closed.
     external_sweeps = [sweep for sweep in sweeps if sweep.get("external")]
     stage_counts["poi5_external_sweeps"] = len(external_sweeps)
     for sweep in external_sweeps:
         mss = _first_external_sweep_choch(candles, structure, sweep, max_wait=sweep_wait)
         if mss is None:
+            stage_counts["poi5_first_swing_choch_not_found"] += 1
             continue
         stage_counts["poi5_first_swing_choch"] += 1
-        side, mss_index = sweep["side"], mss["index"]
-        # Select the nearest opposing candle before the first-swing break.
-        source_index = None
-        for j in range(mss_index - 1, max(int(sweep["index"]), mss_index - 9), -1):
-            is_opposite = (_v(candles[j], "c") < _v(candles[j], "o")) if side == "LONG" else (
-                _v(candles[j], "c") > _v(candles[j], "o"))
-            if is_opposite:
-                source_index = j
-                break
-        if source_index is None:
+        side, mss_index = sweep["side"], int(mss["index"])
+        block = _external_sweep_poi_block(candles, sweep, mss, fvgs)
+        if block is None:
+            stage_counts["poi5_no_source_faithful_block_after_sweep"] += 1
             continue
-        group_indices = [source_index]
-        group_low, group_high = _v(candles[source_index], "l"), _v(candles[source_index], "h")
-        # Fold adjacent same-colour candles and contained inside bars into one block.
-        for j in range(source_index - 1, max(int(sweep["index"]), source_index - 8), -1):
-            candle = candles[j]
-            same_colour = (_v(candle, "c") < _v(candle, "o")) if side == "LONG" else (
-                _v(candle, "c") > _v(candle, "o"))
-            inside = _v(candle, "h") <= group_high and _v(candle, "l") >= group_low
-            if not (same_colour or inside):
-                break
-            group_indices.insert(0, j)
-            group_low = min(group_low, _v(candle, "l"))
-            group_high = max(group_high, _v(candle, "h"))
-        block = {
-            "kind": "AOB", "side": side, "low": group_low, "high": group_high,
-            "mid": (group_low + group_high) / 2, "created_index": mss_index,
-            "source_index": source_index, "source_start_index": group_indices[0],
-            "source_indices": group_indices, "liquidity_source": sweep["source"],
-            "liquidity_level": sweep["level"],
-        }
-        matching_fvgs = [f for f in fvgs if f["side"] == side
-                         and sweep["index"] < f["created_index"] <= mss_index and _overlap(block, f)]
-        if matching_fvgs:
-            latest_fvg = max(matching_fvgs, key=lambda f: f["created_index"])
-            refined = _overlap(block, latest_fvg)
-            block.update({"kind": "OB_FVG_OVERLAP", "low": refined[0], "high": refined[1],
-                          "mid": (refined[0] + refined[1]) / 2,
-                          "fvg_created_index": latest_fvg["created_index"]})
         stage_counts["poi5_blocks"] += 1
+        active_overlap = bool(block.get("fvg_active_overlap"))
+        confluences = ["EXTERNAL_LIQUIDITY", "FIRST_SWING_CHOCH"]
+        confluences.append("UNMITIGATED_OB_FVG_OVERLAP" if active_overlap else "MEAN_THRESHOLD")
         signal = _first_limit_retest_signal(
             candles, structure, bias, block, side,
             "POI5_EXTERNAL_SWEEP_MSS_RETEST",
-            "EXTERNAL_LIQUIDITY_SWEEP_FIRST_SWING_CHOCH_POI_RETEST",
-            mss_index, retest_wait, stop_extreme=sweep["extreme"], min_rr=min_rr,
-            confluences=["EXTERNAL_LIQUIDITY", "FIRST_SWING_CHOCH"] +
-                        (["FVG_OVERLAP"] if matching_fvgs else ["ADVANCED_OB"]),
+            "EXTERNAL_LIQUIDITY_FIRST_SWING_CHOCH_SOURCE_FAITHFUL_POI_RETEST",
+            mss_index + 1, retest_wait, stop_extreme=sweep["extreme"],
+            min_rr=min_rr, confluences=confluences,
+            reject_counts=module_rejections["POI5_EXTERNAL_SWEEP_MSS_RETEST"],
         )
         if signal:
-            signal.update({"external_sweep_index": sweep["index"], "external_pool": sweep["source"],
-                           "external_pool_level": sweep["level"], "mss_index": mss_index,
-                           "mss_swing_index": mss["swing_index"],
-                           "block_source_start_index": group_indices[0]})
+            signal.update({
+                "external_sweep_index": int(sweep["index"]),
+                "external_pool": sweep["source"],
+                "external_pool_level": sweep["level"],
+                "mss_index": mss_index,
+                "mss_swing_index": mss["swing_index"],
+                "block_source_start_index": block["source_index"],
+                "block_source_end_index": block["source_end_index"],
+            })
             add(signal)
             stage_counts["poi5_signals"] += 1
 

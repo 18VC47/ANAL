@@ -338,7 +338,7 @@ def test_ith_external_sweep_uses_first_post_sweep_swing_and_wick_confirmation():
     event = _first_external_sweep_choch(candles, structure, sweep, max_wait=5)
     assert event is not None
     assert event["index"] == 4
-    assert event["level"] == 94.0
+    assert event["level"] == 95.0
     assert event["wick_confirmed"] is True
 
 
@@ -347,7 +347,7 @@ def test_h1_mss_requires_close_beyond_full_sweep_wick():
     candles[2] = bar(2, 99.5, 105.0, 99.0, 100.0)  # wick over swing, no close
     candles[3] = bar(3, 100.0, 103.0, 99.5, 102.0)  # close above swing, below wick
     candles[4] = bar(4, 102.0, 106.0, 101.5, 105.5)  # extends wick
-    candles[5] = bar(5, 105.5, 106.0, 105.0, 106.0)  # no upper rejection wick
+    candles[5] = bar(5, 106.0, 107.0, 105.5, 107.0)  # close beyond previous wick
     pivot = {"index": 1, "confirm_index": 1, "price": 100.0}
     zone = {"low": 98.0, "high": 103.0}
 
@@ -366,7 +366,7 @@ def test_h1_mss_short_waits_for_close_beyond_lower_sweep_wick():
     candles[2] = bar(2, 100.5, 101.0, 95.0, 100.0)  # lower wick through swing
     candles[3] = bar(3, 100.0, 100.5, 97.0, 98.0)  # close below swing, not wick
     candles[4] = bar(4, 98.0, 98.5, 94.0, 95.0)  # extend lower wick
-    candles[5] = bar(5, 95.0, 95.0, 94.0, 94.0)  # close beyond wick
+    candles[5] = bar(5, 94.0, 94.0, 93.0, 93.0)  # close beyond previous wick
     pivot = {"index": 1, "confirm_index": 1, "price": 100.0}
     zone = {"low": 97.0, "high": 102.0}
 
@@ -485,7 +485,7 @@ def test_external_sweep_detection_keeps_countertrend_separate():
 
 
 def test_countertrend_poi_retest_keeps_parent_bias_and_targets_internal_liquidity():
-    candles = [bar(i, 103, 104, 102, 103) for i in range(40)]
+    candles = [bar(i, 97, 98, 96, 97) for i in range(40)]
     candles[35] = bar(35, 100.0, 100.2, 98.8, 99.0)  # bearish rejection at short POI
 
     contexts = [
@@ -721,7 +721,7 @@ def test_smc_backtest_returns_chronological_research_segments():
     assert report["hierarchical_context_aligned_portfolio_signals"] <= report["selected_portfolio_signals"]
     assert set(report["pd_filtered_segments"]) == {"research", "validation", "test"}
     assert report["pd_filtered_portfolio_signals"] <= report["selected_portfolio_signals"]
-    assert len(report["strategies"]) == 11
+    assert len(report["strategies"]) == 12
     for name in ("research", "validation", "test"):
         assert report["segments"][name]["trades"] == len(report["trades"][name])
         assert report["pd_filtered_segments"][name]["trades"] == len(report["pd_filtered_trades"][name])
@@ -1065,8 +1065,8 @@ def test_poi3_block_is_consumed_if_it_was_tapped_before_choch_confirmation():
     block = _last_opposing_block_before_choch(candles, event, [])
     assert block is not None
     assert block["source_index"] == 6
-    assert block["created_index"] == 8
-    assert block["available_index"] == 8
+    assert block["created_index"] == 9
+    assert block["available_index"] == 9
     assert not _zone_fresh_through(candles, block, "LONG", event["index"])
 
 

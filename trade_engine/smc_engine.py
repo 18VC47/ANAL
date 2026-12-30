@@ -1665,6 +1665,8 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             "entry_high": float(block.get("entry_high", block["high"])),
             "created_index": int(block["created_index"]),
             "source_index": int(block.get("source_index", block["created_index"])),
+            "source_end_index": int(block.get("source_end_index", block.get("source_index", block["created_index"]))),
+            "available_index": int(block.get("available_index", block["created_index"])),
         })
     for fvg in htf_fvgs:
         zones.append({
@@ -1829,6 +1831,17 @@ def _first_zone_rejection(candles, zone, side, start_index, max_wait):
     low, high = float(zone["low"]), float(zone["high"])
     entry_low = float(zone.get("entry_low", low))
     entry_high = float(zone.get("entry_high", high))
+    origin = int(zone.get("source_end_index", zone.get("source_index", zone.get("created_index", start_index))))
+    available = int(zone.get("available_index", zone.get("created_index", start_index)))
+    for k in range(origin + 1, available):
+        prior = candles[k]
+        prior_close = _v(prior, "c")
+        invalid_before = prior_close < low if side == "LONG" else prior_close > high
+        if invalid_before:
+            return None, "invalidated_before_availability"
+        touched_before = _v(prior, "l") <= entry_high and _v(prior, "h") >= entry_low
+        if touched_before:
+            return None, "consumed_touch_before_availability"
     for i in range(int(start_index), end + 1):
         candle = candles[i]
         close = _v(candle, "c")
@@ -1897,6 +1910,8 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             "entry_high": float(block.get("entry_high", block["high"])),
             "created_index": int(block["created_index"]),
             "source_index": int(block.get("source_index", block["created_index"])),
+            "source_end_index": int(block.get("source_end_index", block.get("source_index", block["created_index"]))),
+            "available_index": int(block.get("available_index", block["created_index"])),
         })
     for fvg in h1_fvgs:
         zones.append({

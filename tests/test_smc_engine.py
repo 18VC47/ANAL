@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
-    _first_zone_rejection, _last_opposing_block_before_choch,
+    _first_zone_rejection, _has_fresh_poi_beyond_idm, _last_opposing_block_before_choch,
     _select_first_fresh_ob_beyond_idm,
     _zone_fresh_through, _daily_narrative_destination, _hierarchical_context_tags,
     _index_daily_zone_first_touches,
@@ -231,6 +231,26 @@ def test_developing_daily_period_uses_current_open_and_prior_day_levels():
     assert series[3]["h"] == 112 and series[3]["l"] == 101
     assert series[3]["direction"] == 1
     assert series[3]["pattern"] == "OLHC"
+
+
+def test_poi1_direct_idm_entry_requires_no_fresh_poi_beyond_idm():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(12)]
+    zone = {
+        "kind": "AOB", "side": "LONG", "low": 95.0, "high": 97.0,
+        "mid": 96.0, "created_index": 2,
+    }
+    assert _has_fresh_poi_beyond_idm(candles, [zone], "LONG", 98.0, 10)
+
+    # Once price has already interacted with the zone, it is no longer a
+    # remaining POI beyond IDM and must not block the direct sweep entry.
+    candles[6] = bar(6, 98, 99, 96, 98.5)
+    assert not _has_fresh_poi_beyond_idm(candles, [zone], "LONG", 98.0, 10)
+
+    upper_zone = {
+        "kind": "FVG", "side": "SHORT", "low": 103.0, "high": 105.0,
+        "mid": 104.0, "created_index": 2,
+    }
+    assert _has_fresh_poi_beyond_idm(candles, [upper_zone], "SHORT", 102.0, 10)
 
 
 def test_poi3_block_becomes_available_at_choch_not_origin_candle():

@@ -706,7 +706,8 @@ def test_poi3_block_is_consumed_if_it_was_tapped_before_choch_confirmation():
     event = {"kind": "CHOCH_UP", "index": 8, "side": "LONG"}
     block = _last_opposing_block_before_choch(candles, event, [])
     assert block is not None
-    assert block["created_index"] == 6
+    assert block["source_index"] == 6
+    assert block["created_index"] == 8
     assert block["available_index"] == 8
     assert not _zone_fresh_through(candles, block, "LONG", event["index"])
 

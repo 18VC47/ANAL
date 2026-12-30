@@ -851,6 +851,32 @@ def test_simulator_keeps_direction_reversal_origin_in_trade_record():
     assert trade["direction_reversed_from"] == "LONG"
 
 
+def test_limit_retest_uses_refined_entry_region_not_outer_ob_range():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(10)]
+    candles[2] = bar(2, 102, 103, 101.5, 102.2)  # touches outer OB only
+    candles[3] = bar(3, 100.0, 101.5, 99.8, 101.2)  # touches refined overlap
+
+    structure = {"short_highs": [], "short_lows": []}
+    contexts = [
+        {"bias": "BULLISH", "h4_structure": "BULLISH",
+         "pdh": 110.0, "dealing_range_high": 110.0}
+        for _ in candles
+    ]
+    zone = {
+        "kind": "OB", "side": "LONG", "low": 98.0, "high": 103.0,
+        "entry_low": 100.0, "entry_high": 101.0, "mid": 100.5,
+        "created_index": 1,
+    }
+    signal = _first_limit_retest_signal(
+        candles, structure, {"contexts": contexts}, zone, "LONG",
+        "ADV_AOB_RETEST", "OB_FVG_OVERLAP", start_index=2, max_wait=5,
+    )
+    assert signal is not None
+    assert signal["signal_index"] == 3
+    assert signal["entry_zone"] == [100.0, 101.0]
+    assert signal["zone"] == [98.0, 103.0]
+
+
 def test_parent_poi_rejection_uses_refined_ob_fvg_overlap():
     candles = [bar(i, 104, 105, 103, 104) for i in range(6)]
     # First candle trades into the outer OB but misses the refined FVG overlap.

@@ -13,7 +13,8 @@ from smc_engine import (
     _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
     _pd_location_aligned, _price_path_direction, _reverse_direction_signals,
     _simulate, _zone_confluences,
-    aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
+    aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context,
+    _developing_period_series, confirmed_swings,
     detect_equal_liquidity_pools, detect_fvgs, detect_liquidity_sweeps,
     intermediate_swings, map_structure, run_backtest, validate_candles,
 )
@@ -196,7 +197,7 @@ def test_period_aggregation_supports_complete_five_minute_bars():
     assert context["contexts"][0]["bias"] == "NEUTRAL"
 
 
-def test_bias_context_uses_only_completed_higher_timeframe_bars():
+def test_bias_context_uses_developing_mwd_narrative_and_completed_4h_structure():
     candles = []
     previous = 100.0
     for i in range(45 * 96):
@@ -208,6 +209,28 @@ def test_bias_context_uses_only_completed_higher_timeframe_bars():
     assert context["contexts"][0]["bias"] == "NEUTRAL"
     assert context["contexts"][-1]["monthly_open"] > 0
     assert context["contexts"][-1]["bias"] in ("BULLISH", "BEARISH", "NEUTRAL")
+    assert context["contexts"][-1]["bias_basis"] == "DEVELOPING_MONTHLY_WEEKLY_DAILY_OHLC"
+    assert context["contexts"][-1]["completed_period_bias"] in ("BULLISH", "BEARISH", "NEUTRAL")
+
+
+def test_developing_daily_period_uses_current_open_and_prior_day_levels():
+    width = 12 * 60 * 60 * 1000
+    candles = [
+        bar(0, 100, 110, 95, 105, width=width),   # day 1, first half
+        bar(1, 105, 108, 98, 102, width=width),   # day 1, second half
+        bar(2, 102, 106, 101, 105, width=width),  # day 2, first half
+        bar(3, 105, 112, 104, 111, width=width),  # day 2, second half
+    ]
+    series = _developing_period_series(candles, "1d")
+
+    assert series[1]["o"] == 100
+    assert series[1]["h"] == 110 and series[1]["l"] == 95
+    assert series[2]["o"] == 102
+    assert series[2]["previous_high"] == 110
+    assert series[2]["previous_low"] == 95
+    assert series[3]["h"] == 112 and series[3]["l"] == 101
+    assert series[3]["direction"] == 1
+    assert series[3]["pattern"] == "OLHC"
 
 
 def test_sweep_requires_wick_through_and_close_back():

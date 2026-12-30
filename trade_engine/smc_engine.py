@@ -1240,7 +1240,7 @@ def _first_swing_break_after_pivot(candles, pivot, side, start_index, end_index,
 
 def _first_external_sweep_choch(candles, structure, sweep, max_wait=32):
     """Lecture-5 exception: external liquidity sweep then break of first post-sweep LTF swing."""
-    if sweep.get("source") not in ("PDH", "PDL", "EQUAL_HIGH", "EQUAL_LOW"):
+    if sweep.get("source") not in ("PDH", "PDL", "ITH", "ITL", "EQUAL_HIGH", "EQUAL_LOW"):
         return None
     side = sweep["side"]
     # confirmed_swings returns pivots in chronological order. Use binary

@@ -582,6 +582,64 @@ def _daily_direction(daily, i):
     return _price_path_direction(bar)
 
 
+def _developing_period_series(candles, timeframe):
+    """Causal OHLC/time-path snapshots for the currently forming UTC period.
+
+    Completed-period aggregation is useful for confirmed HTF structure, but
+    the Lecture 9 open/high/low/close narrative evolves inside the current
+    daily, weekly and monthly candle. This series only uses bars available
+    up to each execution candle; it never reads the eventual period close.
+    """
+    if timeframe not in ("1d", "1w", "1mo"):
+        raise ValueError(f"Unsupported developing timeframe: {timeframe}")
+    result = []
+    current_key = None
+    current = None
+    previous = None
+
+    for candle in candles:
+        key = _period_start(int(candle["t"]), timeframe)
+        bar_time = int(candle["t"])
+        high_time = int(candle.get("high_t", bar_time))
+        low_time = int(candle.get("low_t", bar_time))
+        if key != current_key:
+            if current is not None:
+                previous = dict(current)
+            current_key = key
+            current = {
+                "t": key, "period_start": key,
+                "o": _v(candle, "o"), "h": _v(candle, "h"),
+                "l": _v(candle, "l"), "c": _v(candle, "c"),
+                "v": float(candle.get("v") or 0),
+                "close_t": int(candle["close_t"]),
+                "high_t": high_time, "low_t": low_time,
+            }
+        else:
+            high = _v(candle, "h")
+            low = _v(candle, "l")
+            if high > current["h"]:
+                current["h"], current["high_t"] = high, high_time
+            if low < current["l"]:
+                current["l"], current["low_t"] = low, low_time
+            current["c"] = _v(candle, "c")
+            current["v"] += float(candle.get("v") or 0)
+            current["close_t"] = int(candle["close_t"])
+
+        snapshot = dict(current)
+        if timeframe == "1d" and previous is not None:
+            direction, pattern = _daily_direction([previous, snapshot], 1)
+        else:
+            direction, pattern = _price_path_direction(snapshot)
+        result.append({
+            **snapshot,
+            "direction": direction,
+            "pattern": pattern,
+            "previous_high": previous["h"] if previous is not None else None,
+            "previous_low": previous["l"] if previous is not None else None,
+        })
+    return result
+
+
 
 def _index_daily_zone_first_touches(daily, zones):
     """Precompute each daily PDA's first post-creation touch once (linear per zone)."""
@@ -672,6 +730,11 @@ def _daily_narrative_destination(daily, daily_index, side, structure, indexed_zo
         created = int(zone["created_index"])
         if created > daily_index or (first_touch is not None and first_touch <= daily_index):
             continue
+        # A zone already traded during the current (possibly developing) day
+        # is no longer an untouched destination.
+        current_bar = daily[daily_index]
+        if _v(current_bar, "l") <= float(zone["high"]) and _v(current_bar, "h") >= float(zone["low"]):
+            continue
         if side == "LONG":
             if float(zone["low"]) <= close:
                 continue
@@ -711,6 +774,11 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
     daily_fvgs = detect_fvgs(daily) if len(daily) >= 5 else []
     daily_obs = detect_order_blocks(daily, daily_structure, daily_fvgs) if len(daily) >= 20 else []
     daily_zone_states = _index_daily_zone_first_touches(daily, daily_fvgs + daily_obs)
+    developing = {
+        "1d": _developing_period_series(candles, "1d"),
+        "1w": _developing_period_series(candles, "1w"),
+        "1mo": _developing_period_series(candles, "1mo"),
+    }
     daily_narratives = {}
     for daily_index in range(len(daily)):
         daily_direction, daily_reason = _daily_direction(daily, daily_index)
@@ -768,17 +836,54 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
                              "fractal_alignment_score": 0, "fractal_frames_available": 0})
             continue
 
-        md, monthly_pattern = _price_path_direction(monthly[mi])
-        wd, weekly_pattern = _price_path_direction(weekly[wi])
-        daily_story = daily_narratives[di]
-        dd, daily_reason = (1 if daily_story["side"] == "BULLISH" else
-                            -1 if daily_story["side"] == "BEARISH" else 0), daily_story["reason"]
+        # Keep the completed-period reading as a diagnostic, but base active
+        # bias on the developing M/W/D candle visible at this exact bar close.
+        # This prevents the intraday engine from trading yesterday's daily
+        # narrative or last week's/month's candle as if it were current.
+        current_day = developing["1d"][i]
+        current_week = developing["1w"][i]
+        current_month = developing["1mo"][i]
+        md, monthly_pattern = int(current_month["direction"]), current_month["pattern"]
+        wd, weekly_pattern = int(current_week["direction"]), current_week["pattern"]
+        dd, daily_reason = int(current_day["direction"]), current_day["pattern"]
+        daily_side = "BULLISH" if dd > 0 else "BEARISH" if dd < 0 else "NEUTRAL"
         score = 2 * md + 2 * wd + dd
         bias = "BULLISH" if score >= 2 else "BEARISH" if score <= -2 else "NEUTRAL"
 
-        sample = daily[max(0, di - 19):di + 1]
-        range_high = max(_v(x, "h") for x in sample)
-        range_low = min(_v(x, "l") for x in sample)
+        completed_monthly_direction, completed_monthly_pattern = _price_path_direction(monthly[mi])
+        completed_weekly_direction, completed_weekly_pattern = _price_path_direction(weekly[wi])
+        completed_daily_story = daily_narratives[di]
+        completed_daily_direction = (
+            1 if completed_daily_story["side"] == "BULLISH"
+            else -1 if completed_daily_story["side"] == "BEARISH" else 0
+        )
+        completed_score = (
+            2 * completed_monthly_direction
+            + 2 * completed_weekly_direction
+            + completed_daily_direction
+        )
+        completed_bias = (
+            "BULLISH" if completed_score >= 2
+            else "BEARISH" if completed_score <= -2 else "NEUTRAL"
+        )
+
+        current_day_is_completed = int(daily[di]["t"]) == int(current_day["period_start"])
+        if current_day_is_completed:
+            destination = completed_daily_story["destination"]
+            range_sample = daily[max(0, di - 19):di + 1]
+            previous_day_high = _v(daily[di - 1], "h") if di > 0 else current_day["h"]
+            previous_day_low = _v(daily[di - 1], "l") if di > 0 else current_day["l"]
+        else:
+            daily_with_developing = daily[:di + 1] + [current_day]
+            destination = _daily_narrative_destination(
+                daily_with_developing, di + 1, daily_side,
+                daily_structure, daily_zone_states
+            )
+            range_sample = daily[max(0, di - 18):di + 1] + [current_day]
+            previous_day_high = current_day["previous_high"]
+            previous_day_low = current_day["previous_low"]
+        range_high = max(_v(x, "h") for x in range_sample)
+        range_low = min(_v(x, "l") for x in range_sample)
         eq = (range_high + range_low) / 2
         close = _v(c, "c")
         location = "DISCOUNT" if close < eq else "PREMIUM" if close > eq else "EQUILIBRIUM"
@@ -800,9 +905,7 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
             frame_count += 1
             fractal_score += weight * (1 if trend == "BULLISH" else -1 if trend == "BEARISH" else 0)
 
-        daily_side = daily_story["side"]
         hierarchy = _hierarchical_context_tags(bias, frame_trends, daily_side)
-        destination = daily_story["destination"]
         dr_width = max(0.0, range_high - range_low)
         long_ote_low = range_high - 0.79 * dr_width
         long_ote_high = range_high - 0.618 * dr_width
@@ -810,16 +913,25 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
         short_ote_high = range_low + 0.79 * dr_width
 
         contexts.append({
-            "bias": bias, "score": score, "monthly_direction": md,
-            "weekly_direction": wd, "daily_direction": dd, "daily_reason": daily_reason,
+            "bias": bias, "score": score, "bias_basis": "DEVELOPING_MONTHLY_WEEKLY_DAILY_OHLC",
+            "monthly_direction": md, "weekly_direction": wd,
+            "daily_direction": dd, "daily_reason": daily_reason,
+            "completed_period_bias": completed_bias,
+            "completed_period_score": completed_score,
+            "completed_monthly_direction": completed_monthly_direction,
+            "completed_weekly_direction": completed_weekly_direction,
+            "completed_daily_direction": completed_daily_direction,
+            "completed_monthly_pattern": completed_monthly_pattern,
+            "completed_weekly_pattern": completed_weekly_pattern,
             "daily_narrative_side": daily_side,
             "daily_narrative_destination_type": destination["kind"],
             "daily_narrative_destination_level": destination["level"],
             "daily_narrative_destination_zone": destination["zone"],
-            "monthly_open": _v(monthly[mi], "o"), "weekly_open": _v(weekly[wi], "o"),
-            "daily_open": _v(daily[di], "o"), "monthly_pattern": monthly_pattern,
-            "weekly_pattern": weekly_pattern, "pdh": _v(daily[di], "h"),
-            "pdl": _v(daily[di], "l"), "dealing_range_high": range_high,
+            "monthly_open": _v(current_month, "o"), "weekly_open": _v(current_week, "o"),
+            "daily_open": _v(current_day, "o"), "monthly_pattern": monthly_pattern,
+            "weekly_pattern": weekly_pattern,
+            "pdh": previous_day_high, "pdl": previous_day_low,
+            "dealing_range_high": range_high,
             "dealing_range_low": range_low, "equilibrium": eq,
             "premium_discount": location, "h4_structure": h4_trend,
             "fractal_trend_1mo": frame_trends.get("1mo", "UNAVAILABLE"),

@@ -19,8 +19,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: chartlab-smc-research
-  cancel-in-progress: false
+  # Isolate branch runs so a stale long 5m research job cannot block a newer
+  # corrected run. A new commit on the same branch supersedes its queued run.
+  group: chartlab-smc-research-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test-and-backtest:

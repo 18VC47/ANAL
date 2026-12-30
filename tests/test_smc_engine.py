@@ -468,6 +468,50 @@ def test_external_sweep_detection_keeps_countertrend_separate():
     assert counter["external"] is True
 
 
+def test_countertrend_poi_retest_keeps_parent_bias_and_targets_internal_liquidity():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(40)]
+    candles[35] = bar(35, 100.0, 100.2, 98.8, 99.0)  # bearish rejection at short POI
+
+    contexts = [
+        {
+            "bias": "BULLISH", "h4_structure": "BULLISH",
+            "premium_discount": "PREMIUM",
+            "daily_narrative_side": "BULLISH",
+            "daily_reason": "DEVELOPING_OHLC",
+            "daily_narrative_destination_type": "INTERNAL_POI",
+            "daily_narrative_destination_level": 110.0,
+            "pdh": 110.0, "pdl": 80.0,
+            "dealing_range_high": 112.0, "dealing_range_low": 78.0,
+        }
+        for _ in candles
+    ]
+    structure = {
+        "short_highs": [],
+        "short_lows": [{"index": 5, "confirm_index": 8, "price": 95.0}],
+    }
+    bias = {"contexts": contexts}
+    zone = {
+        "kind": "OB", "side": "SHORT", "low": 98.0, "high": 100.0,
+        "entry_low": 99.0, "entry_high": 100.0, "mid": 99.5,
+        "created_index": 10, "available_index": 10,
+        "source_index": 9, "source_end_index": 9,
+    }
+
+    signal = _first_limit_retest_signal(
+        candles, structure, bias, zone, "SHORT",
+        "POI5_EXTERNAL_COUNTERTREND_MSS_RETEST",
+        "COUNTERTREND_INTERNAL_TARGET",
+        start_index=34, max_wait=5, stop_extreme=101.0,
+        min_rr=1.5, countertrend=True,
+    )
+    assert signal is not None
+    assert signal["side"] == "SHORT"
+    assert signal["bias"] == "BULLISH"  # parent bias is preserved, not falsified
+    assert signal["countertrend"] is True
+    assert signal["target"] == 95.0
+    assert signal["liquidity_target_source"] == "INTERNAL_SWING_LOW"
+
+
 def test_countertrend_target_uses_internal_poi_not_pdh_pdl():
     candles = [bar(i, 100, 101, 99, 100) for i in range(40)]
     structure = {"short_highs": [], "short_lows": [

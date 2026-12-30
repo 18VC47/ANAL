@@ -988,7 +988,7 @@ def test_limit_retest_uses_refined_entry_region_not_outer_ob_range():
     }
     signal = _first_limit_retest_signal(
         candles, structure, {"contexts": contexts}, zone, "LONG",
-        "ADV_AOB_RETEST", "OB_FVG_OVERLAP", start_index=2, max_wait=5,
+        "ADV_AOB_RETEST", "OB_FVG_OVERLAP", start_index=15, max_wait=5,
     )
     assert signal is not None
     assert signal["signal_index"] == 16

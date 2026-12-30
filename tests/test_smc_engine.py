@@ -767,7 +767,8 @@ def test_bias_context_exposes_causal_fractal_narrative_and_ote_proxy():
 def test_poi3_block_is_consumed_if_it_was_tapped_before_choch_confirmation():
     candles = [bar(i, 100, 101, 99, 100) for i in range(10)]
     candles[6] = bar(6, 100.5, 101.0, 98.0, 99.0)  # source opposing candle
-    candles[7] = bar(7, 99.5, 100.2, 98.9, 100.0)  # intervening touch
+    candles[7] = bar(7, 100.5, 102.5, 97.5, 101.8)  # separate outside-bar retest
+    candles[8] = bar(8, 101.8, 103.0, 101.0, 102.5)  # CHoCH confirmation
     event = {"kind": "CHOCH_UP", "index": 8, "side": "LONG"}
     block = _last_opposing_block_before_choch(candles, event, [])
     assert block is not None
@@ -910,7 +911,7 @@ def test_simulator_keeps_direction_reversal_origin_in_trade_record():
 
 
 def test_limit_retest_uses_refined_entry_region_not_outer_ob_range():
-    candles = [bar(i, 103, 104, 102, 103) for i in range(10)]
+    candles = [bar(i, 103, 104, 102, 103) for i in range(40)]
     candles[2] = bar(2, 102, 103, 101.5, 102.2)  # touches outer OB only
     candles[3] = bar(3, 100.0, 101.5, 99.8, 101.2)  # touches refined overlap
 

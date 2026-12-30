@@ -19,7 +19,7 @@
       }
     ]
   },
-  "last_scan": "2026-12-30T20:32:13.285722+05:30",
+  "last_scan": "2026-12-31T02:45:42.826850+05:30",
   "snapshots": [
     {
       "time": "2026-12-25T03:07:53.571133+05:30",
@@ -1235,6 +1235,45 @@
           "trend": "Bullish"
         }
       }
+    },
+    {
+      "time": "2026-12-31T02:45:42.826801+05:30",
+      "engine": "dual_regime_v3_train_validate_test",
+      "backtest_status": "complete",
+      "timeframes": {
+        "5m": {
+          "price": 48442.04,
+          "trend": "Bullish"
+        },
+        "15m": {
+          "price": 48442.04,
+          "trend": "Bearish"
+        },
+        "30m": {
+          "price": 48279.81,
+          "trend": "Bearish"
+        },
+        "1h": {
+          "price": 48279.81,
+          "trend": "Bullish"
+        },
+        "2h": {
+          "price": 48417.16,
+          "trend": "Bearish"
+        },
+        "4h": {
+          "price": 48417.16,
+          "trend": "Bearish"
+        },
+        "1d": {
+          "price": 48074.98,
+          "trend": "Bullish"
+        },
+        "45m": {
+          "price": 48279.81,
+          "trend": "Bearish"
+        }
+      }
     }
   ],
   "backtest": {
@@ -1245,25 +1284,25 @@
     "candles": 28799,
     "h1_candles": 7199,
     "h4_candles": 1799,
-    "data_start_utc": "2026-03-04T19:15:00+00:00",
-    "data_end_utc": "2026-12-29T18:59:59.999000+00:00",
-    "warmup_end_utc": "2026-04-07T03:45:00+00:00",
-    "training_end_utc": "2026-09-15T19:00:00+00:00",
-    "validation_end_utc": "2026-11-07T07:00:00+00:00",
+    "data_start_utc": "2026-03-05T21:30:00+00:00",
+    "data_end_utc": "2026-12-30T21:14:59.999000+00:00",
+    "warmup_end_utc": "2026-04-08T07:45:00+00:00",
+    "training_end_utc": "2026-09-16T21:15:00+00:00",
+    "validation_end_utc": "2026-11-08T09:15:00+00:00",
     "segments": {
       "training": {
-        "start_utc": "2026-04-07T03:45:00+00:00",
-        "end_utc": "2026-09-15T18:59:59.999000+00:00",
-        "candles": 15517
+        "start_utc": "2026-04-08T07:45:00+00:00",
+        "end_utc": "2026-09-16T21:14:59.999000+00:00",
+        "candles": 15510
       },
       "validation": {
-        "start_utc": "2026-09-15T19:00:00+00:00",
-        "end_utc": "2026-11-07T06:59:59.999000+00:00",
+        "start_utc": "2026-09-16T21:15:00+00:00",
+        "end_utc": "2026-11-08T09:14:59.999000+00:00",
         "candles": 5040
       },
       "test": {
-        "start_utc": "2026-11-07T07:00:00+00:00",
-        "end_utc": "2026-12-29T18:59:59.999000+00:00",
+        "start_utc": "2026-11-08T09:15:00+00:00",
+        "end_utc": "2026-12-30T21:14:59.999000+00:00",
         "candles": 5040
       }
     },
@@ -2968,6 +3007,6 @@
     },
     "warning": "Research only. Parameter selection can overfit the training segment. Do not deploy unless both chronological validation and untouched final test pass; repeat on additional market periods."
   },
-  "backtest_date": "2026-12-30",
+  "backtest_date": "2026-12-31",
   "backtest_engine": "dual_regime_v3_train_validate_test"
 }

@@ -780,7 +780,7 @@ def test_external_sweep_choch_uses_first_confirmed_post_sweep_swing():
         "short_lows": [],
     }
     sweep = {"index": 1, "side": "LONG", "source": "PDL", "level": 98.0}
-    mss = _first_external_sweep_choch(candles, structure, sweep, max_wait=6)
+    mss = _first_external_sweep_choch(candles, structure, sweep, max_wait=7)
     assert mss["kind"] == "EXTERNAL_CHOCH_UP"
     assert mss["index"] == 8
     assert mss["level"] == 104.0

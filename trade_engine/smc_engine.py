@@ -2638,7 +2638,14 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     fvgs = detect_fvgs(candles)
     bprs = detect_bprs(fvgs)
     obs = detect_order_blocks(candles, structure, fvgs)
-    sweeps = detect_liquidity_sweeps(candles, structure, bias)
+    all_sweeps = detect_liquidity_sweeps(
+        candles, structure, bias, include_countertrend=True
+    )
+    sweeps = [sweep for sweep in all_sweeps if sweep.get("aligned")]
+    countertrend_external_sweeps = [
+        sweep for sweep in all_sweeps
+        if sweep.get("external") and sweep.get("countertrend")
+    ]
     signals = []
     module_counts = defaultdict(int)
     module_rejections = defaultdict(lambda: defaultdict(int))
@@ -2848,6 +2855,51 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             })
             add(signal)
             stage_counts["poi5_signals"] += 1
+
+    # Separate Lecture-5 countertrend external-sweep module:
+    # against the parent trend, take only a small reversal toward the next
+    # internal POI/swing; do not target the opposite daily external pool.
+    stage_counts["poi5_countertrend_external_sweeps"] = len(countertrend_external_sweeps)
+    internal_target_zones = obs + fvgs
+    for sweep in countertrend_external_sweeps:
+        mss = _first_external_sweep_choch(candles, structure, sweep, max_wait=sweep_wait)
+        if mss is None:
+            stage_counts["poi5_countertrend_first_swing_choch_not_found"] += 1
+            continue
+        stage_counts["poi5_countertrend_first_swing_choch"] += 1
+        side, mss_index = sweep["side"], int(mss["index"])
+        block = _external_sweep_poi_block(candles, sweep, mss, fvgs)
+        if block is None:
+            stage_counts["poi5_countertrend_no_source_faithful_block"] += 1
+            continue
+        stage_counts["poi5_countertrend_blocks"] += 1
+        confluences = [
+            "EXTERNAL_LIQUIDITY", "COUNTERTREND_FIRST_SWING_CHOCH",
+            "INTERNAL_TARGET_ONLY",
+            "UNMITIGATED_OB_FVG_OVERLAP" if block.get("fvg_active_overlap") else "MEAN_THRESHOLD",
+        ]
+        signal = _first_limit_retest_signal(
+            candles, structure, bias, block, side,
+            "POI5_EXTERNAL_COUNTERTREND_MSS_RETEST",
+            "EXTERNAL_SWEEP_COUNTERTREND_FIRST_SWING_CHOCH_INTERNAL_POI",
+            mss_index + 1, retest_wait, stop_extreme=sweep["extreme"],
+            min_rr=min_rr, confluences=confluences,
+            reject_counts=module_rejections["POI5_EXTERNAL_COUNTERTREND_MSS_RETEST"],
+            countertrend=True, internal_target_zones=internal_target_zones,
+        )
+        if signal:
+            signal.update({
+                "external_sweep_index": int(sweep["index"]),
+                "external_pool": sweep["source"],
+                "external_pool_level": sweep["level"],
+                "mss_index": mss_index,
+                "mss_swing_index": mss["swing_index"],
+                "block_source_start_index": block["source_index"],
+                "block_source_end_index": block["source_end_index"],
+                "countertrend": True,
+            })
+            add(signal)
+            stage_counts["poi5_countertrend_signals"] += 1
 
     # Experimental proxy: raw 15m POI touch -> first 5m swing MSS -> FVG retest.
     # Kept for comparison; it does not require the parent 15m candle to reject first.
@@ -3321,6 +3373,7 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "ADV_AOB_RETEST", "ADV_MITIGATION_RETEST",
         "ADV_BREAKER_RETEST", "ADV_REJECTION_RETEST", "ADV_RECLAIM_RETEST",
         "POI_1H_REJECTION_5M_MSS_FVG_LIMIT",
+        "POI5_EXTERNAL_COUNTERTREND_MSS_RETEST",
     ]
     by_module = {name: [] for name in module_names}
     for signal in signals:
@@ -3366,6 +3419,7 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "POI1_IDM_SWEEP", "POI5_EXTERNAL_SWEEP_MSS_RETEST",
         "POI4_BOS_CHOCH_SWEEP", "POI2_FIRST_OB_BEYOND_IDM",
         "POI3_LAST_OB_BEFORE_CHOCH", "POI_1H_REJECTION_5M_MSS_FVG_LIMIT",
+        "POI5_EXTERNAL_COUNTERTREND_MSS_RETEST",
         "ADV_RECLAIM_RETEST", "ADV_BREAKER_RETEST",
         "ADV_MITIGATION_RETEST", "ADV_REJECTION_RETEST", "ADV_AOB_RETEST",
     ]

@@ -1440,14 +1440,29 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         return None
 
     created = int(zone["created_index"])
-    start = max(created + 1, start_index or 0)
+    available = int(zone.get("available_index", created))
+    origin = int(zone.get("source_index", created))
+    start = max(available + 1, start_index or 0)
     end = min(len(candles) - 1, start + max_wait)
     entry = float(zone["mid"])
     zone_low, zone_high = float(zone["low"]), float(zone["high"])
 
-    # If a POI was interacted with before its permitted retest window (for
-    # example, before an IDM failure confirmed POI2), it is already consumed.
-    for k in range(created + 1, start):
+    # A source candle may predate the structural event that makes its POI
+    # actionable. Any interaction between source creation and confirmation
+    # consumes it, but the confirming event candle itself is not a retest.
+    for k in range(origin + 1, available):
+        prior = candles[k]
+        close = _v(prior, "c")
+        invalid = close < zone_low if side == "LONG" else close > zone_high
+        if invalid:
+            return reject("consumed_invalid_before_availability")
+        touched_before = _v(prior, "l") <= zone_high and _v(prior, "h") >= zone_low
+        if touched_before:
+            return reject("consumed_touch_before_availability")
+
+    # Also reject an early touch after availability but before the permitted
+    # retest window (for example, before an IDM failure confirms POI2).
+    for k in range(available + 1, start):
         prior = candles[k]
         close = _v(prior, "c")
         invalid = close < zone_low if side == "LONG" else close > zone_high
@@ -1986,14 +2001,24 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
 def _zone_fresh_through(candles, zone, side, end_index):
     """True only when a zone has not been touched or closed through by end_index."""
     created = int(zone["created_index"])
+    available = int(zone.get("available_index", created))
+    origin = int(zone.get("source_index", created))
     low, high = float(zone["low"]), float(zone["high"])
-    for index in range(created + 1, end_index + 1):
-        bar = candles[index]
-        close = _v(bar, "c")
-        if (close < low if side == "LONG" else close > high):
-            return False
-        if _v(bar, "l") <= high and _v(bar, "h") >= low:
-            return False
+    # Pre-confirmation interactions matter for source-candle blocks; skip the
+    # structural confirmation candle because the POI only becomes actionable
+    # after that bar closes.
+    ranges = (
+        range(origin + 1, available),
+        range(available + 1, int(end_index) + 1),
+    )
+    for indices in ranges:
+        for index in indices:
+            bar = candles[index]
+            close = _v(bar, "c")
+            if (close < low if side == "LONG" else close > high):
+                return False
+            if _v(bar, "l") <= high and _v(bar, "h") >= low:
+                return False
     return True
 
 

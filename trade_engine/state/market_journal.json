@@ -19,7 +19,7 @@
       }
     ]
   },
-  "last_scan": "2026-12-30T06:00:44.757784+05:30",
+  "last_scan": "2026-12-30T12:37:21.231759+05:30",
   "snapshots": [
     {
       "time": "2026-12-25T03:07:53.571133+05:30",
@@ -1155,6 +1155,45 @@
         "45m": {
           "price": 48074.98,
           "trend": "Bearish"
+        }
+      }
+    },
+    {
+      "time": "2026-12-30T12:37:21.231740+05:30",
+      "engine": "dual_regime_v3_train_validate_test",
+      "backtest_status": "complete",
+      "timeframes": {
+        "5m": {
+          "price": 48608.01,
+          "trend": "Bearish"
+        },
+        "15m": {
+          "price": 48658.67,
+          "trend": "Bullish"
+        },
+        "30m": {
+          "price": 48658.67,
+          "trend": "Bullish"
+        },
+        "1h": {
+          "price": 48658.67,
+          "trend": "Bullish"
+        },
+        "2h": {
+          "price": 48678.95,
+          "trend": "Bullish"
+        },
+        "4h": {
+          "price": 47896.45,
+          "trend": "Bearish"
+        },
+        "1d": {
+          "price": 48074.98,
+          "trend": "Bullish"
+        },
+        "45m": {
+          "price": 48634.52,
+          "trend": "Bullish"
         }
       }
     }

@@ -777,6 +777,43 @@ def test_poi3_block_is_consumed_if_it_was_tapped_before_choch_confirmation():
     assert not _zone_fresh_through(candles, block, "LONG", event["index"])
 
 
+def test_limit_entry_does_not_claim_target_hit_before_fill_on_same_candle():
+    candles = [
+        bar(0, 104, 105, 103, 104),
+        bar(1, 105, 110, 99, 109),  # limit 100 touched; high could precede fill
+        bar(2, 105, 106, 101, 103),
+        bar(3, 103, 105, 102, 104),
+    ]
+    signal = {
+        "signal_index": 1, "side": "LONG", "entry_mode": "LIMIT_POI_MID",
+        "entry_limit": 100.0, "stop": 95.0, "target": 108.0,
+        "planned_rr": 1.6, "setup": "TEST", "poi_module": "TEST",
+        "liquidity_source": "TEST", "bias": "BULLISH",
+    }
+    trades = _simulate(candles, [signal], fee_bps=0, slippage_bps=0, max_hold=2)
+    assert len(trades) == 1
+    assert trades[0]["entry"] == 100.0
+    assert trades[0]["outcome"] == "TIME"
+
+
+def test_limit_order_gap_through_fills_at_better_open():
+    candles = [
+        bar(0, 100, 101, 99, 100),
+        bar(1, 98.0, 99.0, 97.0, 98.5),  # opens below a buy limit at 100
+        bar(2, 98.5, 99.0, 97.5, 98.0),
+        bar(3, 98.0, 99.0, 97.0, 98.5),
+    ]
+    signal = {
+        "signal_index": 1, "side": "LONG", "entry_mode": "LIMIT_POI_MID",
+        "entry_limit": 100.0, "stop": 95.0, "target": 110.0,
+        "planned_rr": 2.0, "setup": "TEST", "poi_module": "TEST",
+        "liquidity_source": "TEST", "bias": "BULLISH",
+    }
+    audit = audit_signal_fills(candles, [signal], fee_bps=0, slippage_bps=0)
+    assert audit["details"][0]["decision"] == "eligible"
+    assert audit["details"][0]["entry_price"] == 98.0
+
+
 def test_simulator_preserves_lecture_context_tags_in_trade_record():
     candles = [
         bar(0, 100, 101, 99.5, 100.7),

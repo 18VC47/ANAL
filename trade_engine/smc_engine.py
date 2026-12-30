@@ -1369,18 +1369,29 @@ def _external_sweep_poi_block(candles, sweep, mss, fvgs):
     return result
 
 
-def detect_liquidity_sweeps(candles, structure, bias_context):
+def detect_liquidity_sweeps(candles, structure, bias_context, include_countertrend=False):
     """Wick-through + close-back sweeps of PDH/PDL, swing and EQH/EQL pools."""
     events = []
-    high_at, low_at, equal_at = defaultdict(list), defaultdict(list), defaultdict(list)
-    for p in structure["short_highs"]: high_at[p["confirm_index"]].append(p)
-    for p in structure["short_lows"]: low_at[p["confirm_index"]].append(p)
+    high_at, low_at, ith_at, itl_at, equal_at = (
+        defaultdict(list), defaultdict(list), defaultdict(list),
+        defaultdict(list), defaultdict(list)
+    )
+    for p in structure["short_highs"]:
+        high_at[p["confirm_index"]].append(p)
+    for p in structure["short_lows"]:
+        low_at[p["confirm_index"]].append(p)
+    for p in structure.get("intermediate_highs", []):
+        ith_at[p["confirm_index"]].append(p)
+    for p in structure.get("intermediate_lows", []):
+        itl_at[p["confirm_index"]].append(p)
     equal_pools = detect_equal_liquidity_pools(candles, structure)
     for pool in equal_pools: equal_at[pool["confirm_index"]].append(pool)
-    known_highs, known_lows, known_equal = [], [], []
+    known_highs, known_lows, known_ith, known_itl, known_equal = [], [], [], [], []
     for i, c in enumerate(candles):
         known_highs.extend(high_at.get(i, []))
         known_lows.extend(low_at.get(i, []))
+        known_ith.extend(ith_at.get(i, []))
+        known_itl.extend(itl_at.get(i, []))
         known_equal.extend(equal_at.get(i, []))
         ctx = bias_context["contexts"][i]
         if ctx.get("bias") == "NEUTRAL":
@@ -1398,8 +1409,19 @@ def detect_liquidity_sweeps(candles, structure, bias_context):
             if p["confirm_index"] < i and _v(c, "l") < p["price"] and _v(c, "c") > p["price"]:
                 candidates.append(("SSL", p["price"], "SWING_LOW", p["index"], [p["index"]]))
                 break
+        # Intermediate-term highs/lows are the larger external swing pools;
+        # short-term swings remain available as internal liquidity.
+        for p in reversed(known_ith[-12:]):
+            if p["confirm_index"] < i and _v(c, "h") > p["price"] and _v(c, "c") < p["price"]:
+                candidates.append(("BSL", p["price"], "ITH", p["index"], [p["index"]]))
+                break
+        for p in reversed(known_itl[-12:]):
+            if p["confirm_index"] < i and _v(c, "l") < p["price"] and _v(c, "c") > p["price"]:
+                candidates.append(("SSL", p["price"], "ITL", p["index"], [p["index"]]))
+                break
         for pool in reversed(known_equal[-24:]):
-            if pool["confirm_index"] >= i: continue
+            if pool["confirm_index"] >= i:
+                continue
             if pool["kind"] == "EQH" and _v(c, "h") > pool["level"] and _v(c, "c") < pool["level"]:
                 candidates.append(("BSL", pool["level"], pool["source"], None, pool["pivot_indices"]))
                 break
@@ -1409,11 +1431,16 @@ def detect_liquidity_sweeps(candles, structure, bias_context):
         for pool, level, source, swing_index, pivot_indices in candidates:
             side = "LONG" if pool == "SSL" else "SHORT"
             aligned = (side == "LONG" and ctx["bias"] == "BULLISH") or (side == "SHORT" and ctx["bias"] == "BEARISH")
-            if aligned:
-                events.append({"index": i, "side": side, "pool": pool, "level": level,
-                               "source": source, "swing_index": swing_index, "pivot_indices": pivot_indices,
-                               "external": source in ("PDH", "PDL", "EQUAL_HIGH", "EQUAL_LOW"),
-                               "extreme": _v(c, "l") if side == "LONG" else _v(c, "h")})
+            external = source in ("PDH", "PDL", "ITH", "ITL", "EQUAL_HIGH", "EQUAL_LOW")
+            if aligned or (include_countertrend and external):
+                events.append({
+                    "index": i, "side": side, "pool": pool, "level": level,
+                    "source": source, "swing_index": swing_index,
+                    "pivot_indices": pivot_indices, "external": external,
+                    "aligned": aligned, "countertrend": not aligned,
+                    "macro_bias": ctx.get("bias"),
+                    "extreme": _v(c, "l") if side == "LONG" else _v(c, "h"),
+                })
     return events
 
 

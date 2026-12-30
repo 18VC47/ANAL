@@ -10,7 +10,8 @@ from smc_engine import (
     _first_swing_break_after_pivot,
     _preavailability_zone_consumption,
     _first_zone_rejection, _has_fresh_poi_beyond_idm, _last_opposing_block_before_choch,
-    _nearest_parent_liquidity_target, detect_order_blocks,
+    _nearest_parent_liquidity_target, _nearest_internal_liquidity_target,
+    detect_liquidity_sweeps, detect_order_blocks,
     _select_first_fresh_ob_beyond_idm,
     _zone_fresh_through, _daily_narrative_destination, _hierarchical_context_tags,
     _index_daily_zone_first_touches,
@@ -438,6 +439,52 @@ def test_poi5_uses_shared_source_faithful_block_not_eight_bar_scan():
     assert block["created_index"] == 20
     assert block["available_index"] == 20
     assert block["liquidity_source"] == "PDL"
+
+
+def test_external_sweep_detection_keeps_countertrend_separate():
+    candles = [
+        bar(0, 95, 99, 92, 96),
+        bar(1, 99, 102, 98, 99.5),  # sweep PDH: countertrend short in bullish macro
+        bar(2, 92, 94, 89, 91),     # sweep PDL: aligned long in bullish macro
+    ]
+    structure = {
+        "short_highs": [], "short_lows": [],
+        "intermediate_highs": [], "intermediate_lows": [],
+    }
+    bias = {
+        "contexts": [
+            {"bias": "BULLISH", "pdh": 100.0, "pdl": 90.0},
+            {"bias": "BULLISH", "pdh": 100.0, "pdl": 90.0},
+            {"bias": "BULLISH", "pdh": 100.0, "pdl": 90.0},
+        ]
+    }
+    aligned = detect_liquidity_sweeps(candles, structure, bias)
+    both = detect_liquidity_sweeps(candles, structure, bias, include_countertrend=True)
+    assert [(x["index"], x["side"]) for x in aligned] == [(2, "LONG")]
+    assert {(x["index"], x["side"]) for x in both} == {(1, "SHORT"), (2, "LONG")}
+    counter = next(x for x in both if x["index"] == 1)
+    assert counter["countertrend"] is True
+    assert counter["aligned"] is False
+    assert counter["external"] is True
+
+
+def test_countertrend_target_uses_internal_poi_not_pdh_pdl():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(40)]
+    structure = {"short_highs": [], "short_lows": [
+        {"index": 5, "confirm_index": 7, "price": 98.0},
+        {"index": 12, "confirm_index": 14, "price": 96.5},
+    ]}
+    zones = [{
+        "kind": "OB", "side": "LONG", "low": 95.0, "high": 96.0,
+        "mid": 95.5, "created_index": 3, "available_index": 3,
+    }]
+    target, source = _nearest_internal_liquidity_target(
+        candles, structure,
+        {"pdl": 80.0, "dealing_range_low": 75.0},
+        35, "SHORT", 100.0, zones=zones,
+    )
+    assert target == 98.0
+    assert source == "INTERNAL_SWING_LOW"
 
 
 def test_poi1_direct_idm_entry_requires_no_fresh_poi_beyond_idm():

@@ -1597,6 +1597,45 @@ def _prepare_nearest_liquidity_targets(candles, structure):
     return structure
 
 
+def _nearest_internal_liquidity_target(candles, structure, context, index, side, entry,
+                                        zones=None):
+    """Countertrend target: nearest internal swing or fresh internal POI only.
+
+    Excludes PDH/PDL, equal external pools and dealing-range extremes, so an
+    against-bias scalp cannot accidentally target the full opposing daily
+    external liquidity level.
+    """
+    candidates = []
+    if side == "LONG":
+        for pivot in structure["short_highs"]:
+            if int(pivot["confirm_index"]) < int(index) and float(pivot["price"]) > float(entry):
+                candidates.append((float(pivot["price"]) - float(entry), float(pivot["price"]), "INTERNAL_SWING_HIGH"))
+        target_side = "SHORT"
+        for zone in zones or []:
+            if (zone.get("side") == target_side
+                    and int(zone.get("created_index", index)) < int(index)
+                    and float(zone["low"]) > float(entry)
+                    and _zone_fresh_through(candles, zone, target_side, index - 1)):
+                level = float(zone["low"])
+                candidates.append((level - float(entry), level, "INTERNAL_OPPOSING_POI"))
+    else:
+        for pivot in structure["short_lows"]:
+            if int(pivot["confirm_index"]) < int(index) and float(pivot["price"]) < float(entry):
+                candidates.append((float(entry) - float(pivot["price"]), float(pivot["price"]), "INTERNAL_SWING_LOW"))
+        target_side = "LONG"
+        for zone in zones or []:
+            if (zone.get("side") == target_side
+                    and int(zone.get("created_index", index)) < int(index)
+                    and float(zone["high"]) < float(entry)
+                    and _zone_fresh_through(candles, zone, target_side, index - 1)):
+                level = float(zone["high"])
+                candidates.append((float(entry) - level, level, "INTERNAL_OPPOSING_POI"))
+    if not candidates:
+        return None, None
+    _, target, source = min(candidates, key=lambda item: (item[0], item[2]))
+    return target, source
+
+
 def _nearest_liquidity_target(candles, structure, context, index, side, entry):
     candidates = []
     if side == "LONG":
@@ -1817,7 +1856,8 @@ def _preavailability_zone_consumption(candles, zone, side, entry_low=None, entry
 def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
                                 setup, start_index=None, max_wait=32,
                                 stop_extreme=None, min_rr=1.5, confluences=None,
-                                reject_counts=None):
+                                reject_counts=None, countertrend=False,
+                                internal_target_zones=None):
     """Find the first fresh POI touch with a directional rejection close.
 
     A zone is not reusable after it has already been touched or invalidated.
@@ -1877,10 +1917,17 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         # must not be cherry-picked as a fresh POI reaction.
         if not rejection:
             return reject("first_touch_no_rejection")
-        if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
-            return reject("bias_mismatch_at_retest")
-        if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
-            return reject("h4_structure_conflict_at_retest")
+        side_bias = "BULLISH" if side == "LONG" else "BEARISH"
+        if countertrend:
+            if ctx.get("bias") != ("BEARISH" if side_bias == "BULLISH" else "BULLISH"):
+                return reject("countertrend_parent_bias_mismatch_at_retest")
+            if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
+                return reject("countertrend_h4_structure_conflict_at_retest")
+        else:
+            if ctx.get("bias") != side_bias:
+                return reject("bias_mismatch_at_retest")
+            if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
+                return reject("h4_structure_conflict_at_retest")
         atr = atr_series(candles[max(0, i - 30):i + 1])[-1]
         if atr is None or atr <= 0:
             return reject("atr_unavailable_at_retest")
@@ -1889,7 +1936,16 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
             stop = min(zone_low, stop_extreme) - buffer if stop_extreme is not None else zone_low - buffer
         else:
             stop = max(zone_high, stop_extreme) + buffer if stop_extreme is not None else zone_high + buffer
-        target = _nearest_liquidity_target(candles, structure, ctx, i, side, entry)
+        if countertrend:
+            target, target_source = _nearest_internal_liquidity_target(
+                candles, structure, ctx, i, side, entry,
+                zones=internal_target_zones,
+            )
+            if target is None:
+                return reject("no_internal_liquidity_target")
+        else:
+            target = _nearest_liquidity_target(candles, structure, ctx, i, side, entry)
+            target_source = "EXTERNAL_OR_NEAREST_LIQUIDITY" if target is not None else None
         risk = entry - stop if side == "LONG" else stop - entry
         reward = target - entry if side == "LONG" and target is not None else (
             entry - target if side == "SHORT" and target is not None else 0)
@@ -1913,6 +1969,8 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
             "liquidity_source": zone.get("liquidity_source", "POI_RETEST"),
             "liquidity_level": zone.get("liquidity_level"),
             "bias": ctx["bias"], "block_type": zone.get("kind"),
+            "countertrend": bool(countertrend),
+            "liquidity_target_source": target_source,
             "premium_discount": ctx.get("premium_discount"),
             "pd_aligned": _pd_location_aligned(ctx, side),
             **_signal_context_tags(ctx, side),

@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
     _first_zone_rejection, _has_fresh_poi_beyond_idm, _last_opposing_block_before_choch,
+    detect_order_blocks,
     _select_first_fresh_ob_beyond_idm,
     _zone_fresh_through, _daily_narrative_destination, _hierarchical_context_tags,
     _index_daily_zone_first_touches,
@@ -231,6 +232,26 @@ def test_developing_daily_period_uses_current_open_and_prior_day_levels():
     assert series[3]["h"] == 112 and series[3]["l"] == 101
     assert series[3]["direction"] == 1
     assert series[3]["pattern"] == "OLHC"
+
+
+def test_order_block_uses_last_opposing_group_without_arbitrary_atr_lookback():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(10)]
+    candles[2] = bar(2, 101, 102, 98, 99)        # opposing mother candle
+    candles[3] = bar(3, 99.5, 101, 99, 100)      # inside candle, grouped
+    candles[4] = bar(4, 100, 101, 98.5, 99.5)    # opposing candle in same group
+    candles[5] = bar(5, 99.5, 103, 99, 101)      # non-opposing departure before event
+    structure = {"events": [{"kind": "CHOCH_UP", "index": 8}]}
+
+    blocks = detect_order_blocks(candles, structure, fvg_zones=[])
+    assert len(blocks) == 1
+    block = blocks[0]
+    assert block["kind"] == "AOB"
+    assert block["side"] == "LONG"
+    assert block["created_index"] == 8
+    assert block["source_index"] == 2
+    assert block["source_end_index"] == 4
+    assert block["low"] == 98
+    assert block["high"] == 102
 
 
 def test_poi1_direct_idm_entry_requires_no_fresh_poi_beyond_idm():

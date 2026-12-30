@@ -5,7 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
-    _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
+    _classify_structure_break, _external_sweep_poi_block,
+    _first_external_sweep_choch, _first_limit_retest_signal,
     _first_zone_rejection, _has_fresh_poi_beyond_idm, _last_opposing_block_before_choch,
     _nearest_parent_liquidity_target, detect_order_blocks,
     _select_first_fresh_ob_beyond_idm,
@@ -97,13 +98,16 @@ def test_bos_requires_body_close_not_wick_only():
         bar(0, 7, 8, 6, 7), bar(1, 8, 10, 7, 9), bar(2, 8, 9, 6.5, 7.5),
         bar(3, 9, 12, 8, 11), bar(4, 10, 11, 7.5, 9), bar(5, 8, 10, 7, 8),
         bar(6, 9, 11, 8, 10), bar(7, 11, 13, 9, 12.5),
+        bar(8, 12.5, 13.5, 12.0, 13.5),
     ]
     structure = map_structure(candles)
-    assert any(e["kind"] == "BOS_UP" and e["index"] == 7 for e in structure["events"])
+    assert not any(e["kind"] == "BOS_UP" and e["index"] == 7 for e in structure["events"])
+    assert any(e["kind"] == "BOS_UP" and e["index"] == 8 for e in structure["events"])
     wick_only = [dict(x) for x in candles]
     wick_only[7]["c"] = 11.8
+    wick_only[8]["c"] = 12.9
     structure = map_structure(wick_only)
-    assert not any(e["kind"] == "BOS_UP" and e["index"] == 7 for e in structure["events"])
+    assert not any(e["kind"] == "BOS_UP" for e in structure["events"])
 
 
 def test_indexed_nearest_liquidity_targets_match_exact_confirmed_pivot_scan():
@@ -318,6 +322,44 @@ def test_h1_setup_targets_nearest_confirmed_higher_timeframe_liquidity():
     )
     assert target == 110.0
     assert source == "1H_BSL"
+
+def test_external_sweep_first_swing_choc_requires_close_beyond_full_wick():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(10)]
+    candles[3] = bar(3, 99.0, 105.0, 98.0, 100.5)  # wick beyond first swing
+    candles[4] = bar(4, 100.5, 104.0, 99.5, 103.0)  # still below prior wick
+    candles[5] = bar(5, 103.0, 106.0, 102.0, 105.5)  # extends wick
+    candles[6] = bar(6, 106.0, 107.0, 105.0, 107.0)  # body closes beyond wick
+    structure = {
+        "short_highs": [{"index": 1, "confirm_index": 2, "price": 100.0}],
+        "short_lows": [],
+    }
+    sweep = {"source": "PDL", "index": 0, "side": "LONG"}
+    result = _first_external_sweep_choch(candles, structure, sweep, max_wait=8)
+    assert result is not None
+    assert result["index"] == 6
+    assert result["level"] == 106.0
+    assert result["wick_confirmed"] is True
+
+
+def test_poi5_uses_shared_source_faithful_block_not_eight_bar_scan():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(24)]
+    candles[5] = bar(5, 101, 102, 98, 99)       # opposing candle after sweep
+    candles[6] = bar(6, 99.5, 101, 99, 100)     # inside mother candle
+    candles[7] = bar(7, 100, 103, 99.5, 102)    # displacement
+    sweep = {
+        "source": "PDL", "index": 4, "side": "LONG",
+        "level": 99.0, "extreme": 97.5,
+    }
+    mss = {"index": 20, "swing_index": 18, "level": 102.0}
+    block = _external_sweep_poi_block(candles, sweep, mss, [])
+    assert block is not None
+    assert block["kind"] == "AOB"
+    assert block["source_index"] == 5
+    assert block["source_end_index"] == 6
+    assert block["created_index"] == 20
+    assert block["available_index"] == 20
+    assert block["liquidity_source"] == "PDL"
+
 
 def test_poi1_direct_idm_entry_requires_no_fresh_poi_beyond_idm():
     candles = [bar(i, 100, 101, 99, 100) for i in range(12)]
@@ -608,7 +650,7 @@ def test_bos_wick_sweep_requires_later_body_close_beyond_sweep_wick():
     # The next body close beyond the prior wick confirms the BOS.
     event = _classify_structure_break(
         "BULLISH", 106.0, latest_high=reference,
-        bar_high=107.0, bar_low=102.0, pending_breaks=pending,
+        bar_high=106.0, bar_low=102.0, pending_breaks=pending,
     )
     assert event is not None
     assert event["kind"] == "BOS_UP"
@@ -637,7 +679,7 @@ def test_choch_wick_sweep_requires_later_body_close_beyond_sweep_wick():
 
     event = _classify_structure_break(
         "BEARISH", 116.0, protected_high=reference,
-        bar_high=117.0, bar_low=111.0, pending_breaks=pending,
+        bar_high=116.0, bar_low=111.0, pending_breaks=pending,
     )
     assert event is not None
     assert event["kind"] == "CHOCH_UP"

@@ -244,7 +244,7 @@ def _overlap(a, b):
     return (low, high) if low < high else None
 
 
-def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
+def detect_order_blocks_filtered(candles, structure=None, fvg_zones=None, atr_period=14):
     """Displacement-origin OB; AOB candidate retained when FVG confluence is absent."""
     structure = structure or map_structure(candles)
     fvg_zones = fvg_zones if fvg_zones is not None else detect_fvgs(candles)
@@ -281,6 +281,99 @@ def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
             "low": ob["low"], "high": ob["high"], "mid": (ob["low"] + ob["high"]) / 2,
             "created_index": i, "source_index": j, "structure_event": event["kind"],
             "fvg_confluence": bool(related), "fvg_zones": related,
+        })
+    return zones
+
+
+def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
+    """Source-faithful opposing-candle OB/AOB after a confirmed BOS/CHoCH.
+
+    Unlike the old filtered detector, this does not impose an invented
+    5-bar lookback, 0.55 body/range threshold or 1x ATR displacement filter.
+    The structural break is the confirmation event. Inside bars are grouped
+    with their mother candle; adjacent opposing candles form one block.
+    """
+    structure = structure or map_structure(candles)
+    fvg_zones = fvg_zones if fvg_zones is not None else detect_fvgs(candles)
+    units = _compress_inside_bars(candles)
+    unit_ends = [int(unit["end_index"]) for unit in units]
+    fvg_at = defaultdict(list)
+    for zone in fvg_zones:
+        fvg_at[int(zone["created_index"])].append(zone)
+
+    zones = []
+    seen = set()
+    for event in structure["events"]:
+        kind = event.get("kind")
+        if kind not in ("BOS_UP", "BOS_DOWN", "CHOCH_UP", "CHOCH_DOWN"):
+            continue
+        event_index = int(event["index"])
+        side = "LONG" if kind.endswith("_UP") else "SHORT"
+
+        # Find the latest opposing candle group to the left of the confirmed
+        # structure break; the POI becomes actionable only at event_index.
+        position = bisect_left(unit_ends, event_index) - 1
+        opposing_position = None
+        while position >= 0:
+            unit = units[position]
+            is_opposing = (
+                float(unit["c"]) < float(unit["o"])
+                if side == "LONG"
+                else float(unit["c"]) > float(unit["o"])
+            )
+            if is_opposing:
+                opposing_position = position
+                break
+            position -= 1
+        if opposing_position is None:
+            continue
+
+        group_positions = [opposing_position]
+        group_cursor = opposing_position - 1
+        while group_cursor >= 0:
+            unit = units[group_cursor]
+            is_opposing = (
+                float(unit["c"]) < float(unit["o"])
+                if side == "LONG"
+                else float(unit["c"]) > float(unit["o"])
+            )
+            if not is_opposing:
+                break
+            group_positions.insert(0, group_cursor)
+            group_cursor -= 1
+
+        group = [units[p] for p in group_positions]
+        low = min(float(unit["l"]) for unit in group)
+        high = max(float(unit["h"]) for unit in group)
+        source_start = int(group[0]["start_index"])
+        source_end = int(group[-1]["end_index"])
+        if high <= low:
+            continue
+
+        related = []
+        for candle_index in range(source_start, event_index + 1):
+            for fvg in fvg_at.get(candle_index, []):
+                if fvg["side"] == side and _overlap(
+                    {"low": low, "high": high}, fvg
+                ):
+                    related.append(fvg)
+
+        key = (side, event_index, source_start, source_end)
+        if key in seen:
+            continue
+        seen.add(key)
+        zones.append({
+            "kind": "OB" if related else "AOB",
+            "side": side, "low": low, "high": high,
+            "mid": (low + high) / 2,
+            "created_index": event_index,
+            "source_index": source_start,
+            "source_end_index": source_end,
+            "source_indices": list(range(source_start, source_end + 1)),
+            "structure_event": kind,
+            "fvg_confluence": bool(related),
+            "fvg_zones": related,
+            "rule_status": "LAST_OPPOSING_GROUP_BEFORE_CONFIRMED_STRUCTURE_BREAK",
         })
     return zones
 

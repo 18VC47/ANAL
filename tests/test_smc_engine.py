@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 from smc_engine import (
     _classify_structure_break, _external_sweep_poi_block,
     _first_external_sweep_choch, _first_limit_retest_signal,
+    _first_swing_break_after_pivot,
     _preavailability_zone_consumption,
     _first_zone_rejection, _has_fresh_poi_beyond_idm, _last_opposing_block_before_choch,
     _nearest_parent_liquidity_target, detect_order_blocks,
@@ -323,6 +324,44 @@ def test_h1_setup_targets_nearest_confirmed_higher_timeframe_liquidity():
     )
     assert target == 110.0
     assert source == "1H_BSL"
+
+def test_h1_mss_requires_close_beyond_full_sweep_wick():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(8)]
+    candles[2] = bar(2, 99.5, 105.0, 99.0, 100.0)  # wick over swing, no close
+    candles[3] = bar(3, 100.0, 103.0, 99.5, 102.0)  # close above swing, below wick
+    candles[4] = bar(4, 102.0, 106.0, 101.5, 105.5)  # extends wick
+    candles[5] = bar(5, 105.5, 106.0, 105.0, 106.0)  # no upper rejection wick
+    pivot = {"index": 1, "confirm_index": 1, "price": 100.0}
+    zone = {"low": 98.0, "high": 103.0}
+
+    event, reason = _first_swing_break_after_pivot(
+        candles, pivot, "LONG", 2, 6, invalidation_zone=zone
+    )
+    assert event is not None
+    assert event["index"] == 5
+    assert event["level"] == 106.0
+    assert event["wick_confirmed"] is True
+    assert reason is None
+
+
+def test_h1_mss_short_waits_for_close_beyond_lower_sweep_wick():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(8)]
+    candles[2] = bar(2, 100.5, 101.0, 95.0, 100.0)  # lower wick through swing
+    candles[3] = bar(3, 100.0, 100.5, 97.0, 98.0)  # close below swing, not wick
+    candles[4] = bar(4, 98.0, 98.5, 94.0, 95.0)  # extend lower wick
+    candles[5] = bar(5, 95.0, 95.0, 94.0, 94.0)  # close beyond wick
+    pivot = {"index": 1, "confirm_index": 1, "price": 100.0}
+    zone = {"low": 97.0, "high": 102.0}
+
+    event, reason = _first_swing_break_after_pivot(
+        candles, pivot, "SHORT", 2, 6, invalidation_zone=zone
+    )
+    assert event is not None
+    assert event["index"] == 5
+    assert event["level"] == 94.0
+    assert event["wick_confirmed"] is True
+    assert reason is None
+
 
 def test_external_sweep_first_swing_choc_requires_close_beyond_full_wick():
     candles = [bar(i, 100, 101, 99, 100) for i in range(10)]

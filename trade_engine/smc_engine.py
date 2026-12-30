@@ -874,10 +874,13 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
             previous_day_high = _v(daily[di - 1], "h") if di > 0 else current_day["h"]
             previous_day_low = _v(daily[di - 1], "l") if di > 0 else current_day["l"]
         else:
-            daily_with_developing = daily[:di + 1] + [current_day]
-            destination = _daily_narrative_destination(
-                daily_with_developing, di + 1, daily_side,
-                daily_structure, daily_zone_states
+            # Destination search is precomputed once per completed day. Reuse it
+            # only when its direction still matches the developing daily story;
+            # otherwise do not carry a stale opposite-side target forward.
+            destination = (
+                completed_daily_story["destination"]
+                if completed_daily_story["side"] == daily_side
+                else {"kind": None, "level": None, "zone": None}
             )
             range_sample = daily[max(0, di - 18):di + 1] + [current_day]
             previous_day_high = current_day["previous_high"]

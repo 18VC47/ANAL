@@ -100,36 +100,86 @@ def _trend_from_swings(highs, lows):
 
 
 def _classify_structure_break(trend, close, latest_high=None, latest_low=None,
-                                protected_high=None, protected_low=None):
-    """Classify breaks with protected ITH/ITL references for CHoCH."""
+                                protected_high=None, protected_low=None,
+                                bar_high=None, bar_low=None, pending_breaks=None):
+    """Classify body-close BOS/CHoCH; a rejected wick becomes the next close threshold."""
+    pending = pending_breaks if pending_breaks is not None else {}
+
+    def confirmed(reference, kind, side, reference_kind, protected):
+        if reference is None:
+            return None
+        swing_index = int(reference["index"])
+        key = (kind, swing_index)
+        price = float(reference["price"])
+        direction_up = side == "LONG"
+        existing = pending.get(key)
+
+        if existing is not None:
+            wick_level = float(existing["wick_level"])
+            # A new bar must body-close beyond the prior sweep wick. If this
+            # bar extends the wick but does not close through the old extreme,
+            # move the confirmation threshold to the new extreme.
+            crossed = close > wick_level if direction_up else close < wick_level
+            if crossed:
+                pending.pop(key, None)
+                return {
+                    "kind": kind, "side": side, "level": wick_level,
+                    "swing_index": swing_index,
+                    "reference_kind": reference_kind, "protected": protected,
+                    "wick_confirmed": True,
+                }
+            if direction_up and bar_high is not None and float(bar_high) > wick_level:
+                existing["wick_level"] = float(bar_high)
+            elif not direction_up and bar_low is not None and float(bar_low) < wick_level:
+                existing["wick_level"] = float(bar_low)
+            return None
+
+        crossed = close > price if direction_up else close < price
+        if crossed:
+            return {
+                "kind": kind, "side": side, "level": price,
+                "swing_index": swing_index,
+                "reference_kind": reference_kind, "protected": protected,
+                "wick_confirmed": False,
+            }
+
+        # A wick through the swing without a body close does not confirm the
+        # break. The next confirmation must close beyond this wick extreme.
+        swept = (
+            bar_high is not None and float(bar_high) > price
+            if direction_up
+            else bar_low is not None and float(bar_low) < price
+        )
+        if swept:
+            pending[key] = {
+                "wick_level": float(bar_high if direction_up else bar_low),
+                "sweep_index": None,
+                "swing_index": swing_index,
+            }
+        return None
+
     if trend == "BULLISH":
-        if protected_low and close < protected_low["price"]:
-            return {"kind": "CHOCH_DOWN", "side": "SHORT",
-                    "level": protected_low["price"], "swing_index": protected_low["index"],
-                    "reference_kind": "ITL", "protected": True}
-        if latest_high and close > latest_high["price"]:
-            return {"kind": "BOS_UP", "side": "LONG",
-                    "level": latest_high["price"], "swing_index": latest_high["index"],
-                    "reference_kind": "STH", "protected": False}
+        event = confirmed(protected_low, "CHOCH_DOWN", "SHORT", "ITL", True)
+        if event:
+            return event
+        event = confirmed(latest_high, "BOS_UP", "LONG", "STH", False)
+        if event:
+            return event
     elif trend == "BEARISH":
-        if protected_high and close > protected_high["price"]:
-            return {"kind": "CHOCH_UP", "side": "LONG",
-                    "level": protected_high["price"], "swing_index": protected_high["index"],
-                    "reference_kind": "ITH", "protected": True}
-        if latest_low and close < latest_low["price"]:
-            return {"kind": "BOS_DOWN", "side": "SHORT",
-                    "level": latest_low["price"], "swing_index": latest_low["index"],
-                    "reference_kind": "STL", "protected": False}
+        event = confirmed(protected_high, "CHOCH_UP", "LONG", "ITH", True)
+        if event:
+            return event
+        event = confirmed(latest_low, "BOS_DOWN", "SHORT", "STL", False)
+        if event:
+            return event
     else:
         # Bootstrap BOS labels while the intermediate hierarchy is forming.
-        if latest_high and close > latest_high["price"]:
-            return {"kind": "BOS_UP", "side": "LONG",
-                    "level": latest_high["price"], "swing_index": latest_high["index"],
-                    "reference_kind": "STH", "protected": False}
-        if latest_low and close < latest_low["price"]:
-            return {"kind": "BOS_DOWN", "side": "SHORT",
-                    "level": latest_low["price"], "swing_index": latest_low["index"],
-                    "reference_kind": "STL", "protected": False}
+        event = confirmed(latest_high, "BOS_UP", "LONG", "STH", False)
+        if event:
+            return event
+        event = confirmed(latest_low, "BOS_DOWN", "SHORT", "STL", False)
+        if event:
+            return event
     return None
 
 
@@ -150,6 +200,7 @@ def map_structure(candles):
     latest_ith = latest_itl = None
     awaiting_idm = None
     last_break_direction = None
+    pending_breaks = {}
 
     for i, bar in enumerate(candles):
         active_highs.extend(high_at.get(i, []))
@@ -165,6 +216,8 @@ def map_structure(candles):
             latest_low=active_lows[-1] if active_lows else None,
             protected_high=latest_ith,
             protected_low=latest_itl,
+            bar_high=_v(bar, "h"), bar_low=_v(bar, "l"),
+            pending_breaks=pending_breaks,
         )
         if candidate:
             event_key = (candidate["kind"], candidate["swing_index"])

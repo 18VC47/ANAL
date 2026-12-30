@@ -1727,6 +1727,9 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             continue
 
         parent_context = bias["contexts"][first_ltf]
+        if parent_context.get("bias") != expected:
+            diagnostics["h1_parent_macro_bias_conflict"] += 1
+            continue
         if parent_context.get("h4_structure") != expected:
             diagnostics["h1_parent_4h_direction_conflict"] += 1
             continue
@@ -1759,7 +1762,9 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             broken = close > float(pivot["price"]) if side == "LONG" else close < float(pivot["price"])
             if broken:
                 ctx = bias["contexts"][i]
-                if ctx.get("h4_structure") != expected:
+                if ctx.get("bias") != expected:
+                    mss_failure = "h1_ltf_macro_bias_conflict_at_mss"
+                elif ctx.get("h4_structure") != expected:
                     mss_failure = "h1_ltf_4h_direction_conflict_at_mss"
                 else:
                     mss_index = i
@@ -1814,6 +1819,9 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             continue
 
         ctx = bias["contexts"][limit_bar]
+        if ctx.get("bias") != expected:
+            diagnostics["h1_ltf_macro_bias_conflict_at_fvg_retest"] += 1
+            continue
         if ctx.get("h4_structure") != expected:
             diagnostics["h1_ltf_4h_direction_conflict_at_fvg_retest"] += 1
             continue

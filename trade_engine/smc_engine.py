@@ -358,6 +358,21 @@ def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
                 ):
                     related.append(fvg)
 
+        # Lecture 7 distinguishes an unmitigated FVG/OB wick overlap from an
+        # already-filled FVG. Refine entries only while the FVG remains fresh.
+        active_related = [
+            fvg for fvg in related
+            if _zone_fresh_through(candles, fvg, side, event_index - 1)
+        ]
+        if active_related:
+            refined_fvg = max(active_related, key=lambda x: int(x["created_index"]))
+            entry_overlap = _overlap({"low": low, "high": high}, refined_fvg)
+            entry_low, entry_high = entry_overlap
+            fvg_state = "UNMITIGATED_OVERLAP"
+        else:
+            entry_low, entry_high = low, high
+            fvg_state = "MITIGATED_OR_ABSENT" if related else "ABSENT"
+
         key = (side, event_index, source_start, source_end)
         if key in seen:
             continue
@@ -365,13 +380,17 @@ def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
         zones.append({
             "kind": "OB" if related else "AOB",
             "side": side, "low": low, "high": high,
-            "mid": (low + high) / 2,
+            "block_mid": (low + high) / 2,
+            "entry_low": entry_low, "entry_high": entry_high,
+            "mid": (entry_low + entry_high) / 2,
             "created_index": event_index,
             "source_index": source_start,
             "source_end_index": source_end,
             "source_indices": list(range(source_start, source_end + 1)),
             "structure_event": kind,
             "fvg_confluence": bool(related),
+            "fvg_active_overlap": bool(active_related),
+            "fvg_state": fvg_state,
             "fvg_zones": related,
             "rule_status": "LAST_OPPOSING_GROUP_BEFORE_CONFIRMED_STRUCTURE_BREAK",
         })
@@ -1444,8 +1463,10 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
     origin = int(zone.get("source_index", created))
     start = max(available + 1, start_index or 0)
     end = min(len(candles) - 1, start + max_wait)
-    entry = float(zone["mid"])
     zone_low, zone_high = float(zone["low"]), float(zone["high"])
+    entry_low = float(zone.get("entry_low", zone_low))
+    entry_high = float(zone.get("entry_high", zone_high))
+    entry = float(zone.get("mid", (entry_low + entry_high) / 2))
 
     # A source candle may predate the structural event that makes its POI
     # actionable. Any interaction between source creation and confirmation
@@ -1456,7 +1477,7 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         invalid = close < zone_low if side == "LONG" else close > zone_high
         if invalid:
             return reject("consumed_invalid_before_availability")
-        touched_before = _v(prior, "l") <= zone_high and _v(prior, "h") >= zone_low
+        touched_before = _v(prior, "l") <= entry_high and _v(prior, "h") >= entry_low
         if touched_before:
             return reject("consumed_touch_before_availability")
 
@@ -1468,7 +1489,7 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         invalid = close < zone_low if side == "LONG" else close > zone_high
         if invalid:
             return reject("consumed_invalid_before_window")
-        touched_before = _v(prior, "l") <= zone_high and _v(prior, "h") >= zone_low
+        touched_before = _v(prior, "l") <= entry_high and _v(prior, "h") >= entry_low
         if touched_before:
             return reject("consumed_touch_before_window")
 
@@ -1479,7 +1500,7 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         invalid = close < zone_low if side == "LONG" else close > zone_high
         if invalid:
             return reject("invalidated_before_first_touch")
-        touched = _v(bar, "l") <= zone_high and _v(bar, "h") >= zone_low
+        touched = _v(bar, "l") <= entry_high and _v(bar, "h") >= entry_low
         if not touched:
             continue
         rejection = (close > entry and close > _v(bar, "o")) if side == "LONG" else (
@@ -1519,6 +1540,7 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
             "entry_reference": entry, "stop": stop, "target": target,
             "confirmation_close": close,
             "planned_rr": round(reward / risk, 3), "zone": [zone_low, zone_high],
+            "entry_zone": [entry_low, entry_high],
             "poi_module": module, "setup": setup,
             "liquidity_source": zone.get("liquidity_source", "POI_RETEST"),
             "liquidity_level": zone.get("liquidity_level"),

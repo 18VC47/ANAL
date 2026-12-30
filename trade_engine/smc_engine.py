@@ -1947,6 +1947,21 @@ def _select_first_fresh_ob_beyond_idm(candles, order_blocks, side, level,
     return None
 
 
+def _has_fresh_poi_beyond_idm(candles, zones, side, idm_level, at_index):
+    """Lecture 6 clear-path check: is any same-side OB/AOB/FVG still unmitigated beyond IDM?"""
+    for zone in zones:
+        if zone.get("side") != side or int(zone.get("created_index", at_index)) >= int(at_index):
+            continue
+        beyond = (
+            float(zone["high"]) < float(idm_level)
+            if side == "LONG"
+            else float(zone["low"]) > float(idm_level)
+        )
+        if beyond and _zone_fresh_through(candles, zone, side, at_index):
+            return True
+    return False
+
+
 def _last_opposing_block_before_choch(candles, event, fvg_zones, max_lookback=12):
     """Lecture-6 POI3: last opposing candle before CHoCH, not only a block born on it."""
     side = event["side"]
@@ -2041,6 +2056,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     idm_events = [e for e in structure["events"] if e["kind"] in ("IDM_LOW", "IDM_HIGH")]
     idm_swings = {e["swing_index"]: e for e in idm_events}
     used_idm = set()
+    poi1_poi_zones = obs + fvgs
     for sweep in sweeps:
         if sweep.get("swing_index") not in idm_swings:
             continue
@@ -2049,6 +2065,12 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
         key = (idm["index"], sweep["swing_index"], sweep["side"])
         if key in used_idm:
             continue
+        if _has_fresh_poi_beyond_idm(
+            candles, poi1_poi_zones, sweep["side"], idm["level"], sweep["index"]
+        ):
+            stage_counts["poi1_blocked_by_fresh_poi_beyond_idm"] += 1
+            continue
+        stage_counts["poi1_clear_path_sweeps"] += 1
         signal = _market_sweep_signal(
             candles, structure, bias, sweep["index"], sweep["side"], sweep["extreme"],
             "POI1_IDM_SWEEP", "IDM_SWEEP_IFSC_RECLAIM",

@@ -233,6 +233,34 @@ def test_developing_daily_period_uses_current_open_and_prior_day_levels():
     assert series[3]["pattern"] == "OLHC"
 
 
+def test_poi3_block_becomes_available_at_choch_not_origin_candle():
+    candles = [bar(i, 103, 105, 102.5, 104) for i in range(20)]
+    candles[4] = bar(4, 100, 102, 98, 99)      # last opposing/source candle
+    candles[5] = bar(5, 99, 103, 100, 102)    # CHoCH departure still overlaps source zone
+    candles[15] = bar(15, 100, 102.5, 99.5, 101.5)  # genuine post-CHoCH retest
+
+    event = {"kind": "CHOCH_UP", "index": 5, "side": "LONG"}
+    block = _last_opposing_block_before_choch(candles, event, [])
+    assert block is not None
+    assert block["source_index"] == 4
+    assert block["created_index"] == 5
+    assert block["available_index"] == 5
+
+    contexts = [
+        {"bias": "BULLISH", "h4_structure": "BULLISH",
+         "pdh": 110.0, "dealing_range_high": 110.0}
+        for _ in candles
+    ]
+    structure = {"short_highs": [], "short_lows": []}
+    signal = _first_limit_retest_signal(
+        candles, structure, {"contexts": contexts}, block, "LONG",
+        "POI3_LAST_OB_BEFORE_CHOCH", "LAST_OB_BEFORE_CHOCH",
+        start_index=6, max_wait=12, min_rr=1.5,
+    )
+    assert signal is not None
+    assert signal["signal_index"] == 15
+
+
 def test_sweep_requires_wick_through_and_close_back():
     candles = [bar(i, 100, 101, 99, 100) for i in range(8)]
     candles[7] = bar(7, 100, 101, 97, 100.5)

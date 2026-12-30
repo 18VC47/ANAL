@@ -336,7 +336,7 @@ def test_smc_backtest_returns_chronological_research_segments():
     assert report["hierarchical_context_aligned_portfolio_signals"] <= report["selected_portfolio_signals"]
     assert set(report["pd_filtered_segments"]) == {"research", "validation", "test"}
     assert report["pd_filtered_portfolio_signals"] <= report["selected_portfolio_signals"]
-    assert len(report["strategies"]) == 10
+    assert len(report["strategies"]) == 11
     for name in ("research", "validation", "test"):
         assert report["segments"][name]["trades"] == len(report["trades"][name])
         assert report["pd_filtered_segments"][name]["trades"] == len(report["pd_filtered_trades"][name])

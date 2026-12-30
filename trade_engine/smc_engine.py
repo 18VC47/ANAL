@@ -312,7 +312,12 @@ def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
 
         # Find the latest opposing candle group to the left of the confirmed
         # structure break; the POI becomes actionable only at event_index.
-        position = bisect_left(unit_ends, event_index) - 1
+        position = bisect_right(unit_ends, event_index) - 1
+        # If the CHoCH candle is an inside bar, it belongs to the existing
+        # mother-candle group (Lecture 7); otherwise exclude the event candle
+        # itself from the opposing source search.
+        if position >= 0 and int(units[position]["start_index"]) == event_index:
+            position -= 1
         opposing_position = None
         while position >= 0:
             unit = units[position]
@@ -384,6 +389,7 @@ def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
             "entry_low": entry_low, "entry_high": entry_high,
             "mid": (entry_low + entry_high) / 2,
             "created_index": event_index,
+            "available_index": event_index,
             "source_index": source_start,
             "source_end_index": source_end,
             "source_indices": list(range(source_start, source_end + 1)),

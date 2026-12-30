@@ -851,6 +851,21 @@ def test_simulator_keeps_direction_reversal_origin_in_trade_record():
     assert trade["direction_reversed_from"] == "LONG"
 
 
+def test_parent_poi_rejection_uses_refined_ob_fvg_overlap():
+    candles = [bar(i, 104, 105, 103, 104) for i in range(6)]
+    # First candle trades into the outer OB but misses the refined FVG overlap.
+    candles[2] = bar(2, 103, 105, 101.5, 104.5)
+    # Later candle reaches the refined region and closes bullish above its midpoint.
+    candles[3] = bar(3, 100.2, 102, 99.8, 101.5)
+    zone = {
+        "low": 98.0, "high": 106.0, "mid": 100.5,
+        "entry_low": 100.0, "entry_high": 101.0,
+    }
+    index, reason = _first_zone_rejection(candles, zone, "LONG", 1, 4)
+    assert index == 3
+    assert reason is None
+
+
 def test_htf_poi_requires_rejection_on_its_first_touch():
     # Pre-touch candles stay fully above the bullish POI.
     candles = [bar(i, 103, 104, 102, 103) for i in range(6)]

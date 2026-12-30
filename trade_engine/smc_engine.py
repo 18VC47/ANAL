@@ -1460,7 +1460,7 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
 
     created = int(zone["created_index"])
     available = int(zone.get("available_index", created))
-    origin = int(zone.get("source_index", created))
+    origin = int(zone.get("source_end_index", zone.get("source_index", created)))
     start = max(available + 1, start_index or 0)
     end = min(len(candles) - 1, start + max_wait)
     zone_low, zone_high = float(zone["low"]), float(zone["high"])
@@ -2030,7 +2030,7 @@ def _zone_fresh_through(candles, zone, side, end_index):
     """True only when a zone has not been touched or closed through by end_index."""
     created = int(zone["created_index"])
     available = int(zone.get("available_index", created))
-    origin = int(zone.get("source_index", created))
+    origin = int(zone.get("source_end_index", zone.get("source_index", created)))
     low, high = float(zone["low"]), float(zone["high"])
     # Pre-confirmation interactions matter for source-candle blocks; skip the
     # structural confirmation candle because the POI only becomes actionable
@@ -2108,38 +2108,27 @@ def _has_fresh_poi_beyond_idm(candles, zones, side, idm_level, at_index):
     return False
 
 
-def _last_opposing_block_before_choch(candles, event, fvg_zones, max_lookback=12):
-    """Lecture-6 POI3: last opposing candle before CHoCH, not only a block born on it."""
-    side = event["side"]
+def _last_opposing_block_before_choch(candles, event, fvg_zones, max_lookback=None):
+    """Lecture-6 POI3: last opposing candle/group before confirmed CHoCH."""
     event_index = int(event["index"])
-    lower = max(0, event_index - int(max_lookback))
-    for source_index in range(event_index - 1, lower - 1, -1):
-        candle = candles[source_index]
-        opposing = (_v(candle, "c") < _v(candle, "o") if side == "LONG"
-                    else _v(candle, "c") > _v(candle, "o"))
-        if not opposing:
-            continue
-        zone = {"low": _v(candle, "l"), "high": _v(candle, "h")}
-        overlaps = [
-            fvg for fvg in fvg_zones
-            if fvg["side"] == side
-            and source_index <= int(fvg["created_index"]) <= event_index
-            and _overlap(zone, fvg)
-        ]
-        return {
-            "kind": "OB" if overlaps else "AOB",
-            "side": side, "low": zone["low"], "high": zone["high"],
-            "mid": (zone["low"] + zone["high"]) / 2,
-            # The opposing candle is the zone's origin, but the POI is not
-            # actionable until CHoCH confirms it. Lifecycle/first-touch checks
-            # must begin after availability, not at the source candle; otherwise
-            # the displacement that creates the CHoCH falsely consumes its own OB.
-            "created_index": event_index, "available_index": event_index,
-            "source_index": source_index, "structure_event": event["kind"],
-            "fvg_confluence": bool(overlaps),
-            "fvg_zones": overlaps, "rule_status": "last_opposing_candle_before_choch",
-        }
-    return None
+    if event_index <= 0:
+        return None
+    available_fvgs = [
+        fvg for fvg in fvg_zones
+        if int(fvg["created_index"]) <= event_index
+    ]
+    # Reuse the source-faithful OB detector: opposing candle groups, inside-bar
+    # consolidation, OB/AOB distinction and Lecture-7 FVG-overlap refinement.
+    blocks = detect_order_blocks(
+        candles[:event_index + 1],
+        {"events": [event]},
+        available_fvgs,
+    )
+    if not blocks:
+        return None
+    block = max(blocks, key=lambda x: int(x.get("source_index", -1)))
+    block["rule_status"] = "LAST_OPPOSING_GROUP_BEFORE_CHOCH"
+    return block
 
 
 def detect_reclaim_candidates(candles, structure, order_blocks, bias_context,
@@ -2270,10 +2259,19 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     choch_events = [e for e in structure["events"] if e["kind"] in ("CHOCH_UP", "CHOCH_DOWN")]
 
     stage_counts["poi3_choch_events"] = len(choch_events)
+    poi3_blocks_by_event = defaultdict(list)
+    for block in obs:
+        if block.get("structure_event") in ("CHOCH_UP", "CHOCH_DOWN"):
+            poi3_blocks_by_event[
+                (block.get("structure_event"), int(block["created_index"]), block["side"])
+            ].append(block)
     for event in choch_events:
-        block = _last_opposing_block_before_choch(candles, event, fvgs)
+        key = (event["kind"], int(event["index"]), event["side"])
+        candidates = poi3_blocks_by_event.get(key, [])
+        block = max(candidates, key=lambda x: int(x.get("source_index", -1))) if candidates else None
         if block is None:
             continue
+        block = {**block, "rule_status": "LAST_OPPOSING_GROUP_BEFORE_CHOCH"}
         stage_counts["poi3_last_ob_blocks"] += 1
         signal = _first_limit_retest_signal(
             candles, structure, bias, block, block["side"],

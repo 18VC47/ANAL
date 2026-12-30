@@ -254,6 +254,50 @@ def test_order_block_uses_last_opposing_group_without_arbitrary_atr_lookback():
     assert block["high"] == 102
 
 
+def test_order_block_refines_entry_to_unmitigated_fvg_overlap():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(10)]
+    candles[2] = bar(2, 101, 102, 98, 99)       # last opposing source candle
+    candles[3] = bar(3, 99.5, 101, 99, 100)     # inside bar
+    candles[4] = bar(4, 100, 101, 98.5, 99.5)   # same mother-bar group
+    candles[5] = bar(5, 99.5, 103, 99.5, 102)   # bullish displacement
+    candles[6] = bar(6, 104, 105, 103, 104.5)
+    candles[7] = bar(7, 104, 105, 103, 104.5)
+
+    fvg = {
+        "kind": "FVG", "side": "LONG", "low": 99.0, "high": 100.0,
+        "mid": 99.5, "created_index": 5,
+    }
+    block = detect_order_blocks(
+        candles, {"events": [{"kind": "CHOCH_UP", "index": 8}]}, [fvg]
+    )[0]
+    assert block["kind"] == "OB"
+    assert block["fvg_state"] == "UNMITIGATED_OVERLAP"
+    assert block["low"] == 98 and block["high"] == 102
+    assert block["entry_low"] == 99 and block["entry_high"] == 100
+    assert block["mid"] == 99.5
+
+
+def test_order_block_uses_full_block_when_overlapping_fvg_was_mitigated():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(10)]
+    candles[2] = bar(2, 101, 102, 98, 99)
+    candles[3] = bar(3, 99.5, 101, 99, 100)
+    candles[4] = bar(4, 100, 101, 98.5, 99.5)
+    candles[5] = bar(5, 99.5, 103, 99.5, 102)
+    candles[6] = bar(6, 104, 105, 99.5, 104.5)  # fully trades into FVG zone
+
+    fvg = {
+        "kind": "FVG", "side": "LONG", "low": 99.0, "high": 100.0,
+        "mid": 99.5, "created_index": 5,
+    }
+    block = detect_order_blocks(
+        candles, {"events": [{"kind": "CHOCH_UP", "index": 8}]}, [fvg]
+    )[0]
+    assert block["kind"] == "OB"
+    assert block["fvg_state"] == "MITIGATED_OR_ABSENT"
+    assert block["entry_low"] == 98 and block["entry_high"] == 102
+    assert block["mid"] == 100.0
+
+
 def test_poi1_direct_idm_entry_requires_no_fresh_poi_beyond_idm():
     candles = [bar(i, 100, 101, 99, 100) for i in range(12)]
     zone = {

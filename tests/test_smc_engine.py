@@ -326,6 +326,22 @@ def test_h1_setup_targets_nearest_confirmed_higher_timeframe_liquidity():
     assert target == 110.0
     assert source == "1H_BSL"
 
+def test_ith_external_sweep_uses_first_post_sweep_swing_and_wick_confirmation():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(7)]
+    candles[3] = bar(3, 100, 100.5, 95.0, 99.0)  # wick through first swing low
+    candles[4] = bar(4, 99.0, 99.5, 94.0, 94.0)   # later close beyond full wick
+    structure = {
+        "short_highs": [],
+        "short_lows": [{"kind": "STL", "index": 1, "confirm_index": 2, "price": 100.0}],
+    }
+    sweep = {"source": "ITH", "index": 0, "side": "SHORT"}
+    event = _first_external_sweep_choch(candles, structure, sweep, max_wait=5)
+    assert event is not None
+    assert event["index"] == 4
+    assert event["level"] == 94.0
+    assert event["wick_confirmed"] is True
+
+
 def test_h1_mss_requires_close_beyond_full_sweep_wick():
     candles = [bar(i, 100, 101, 99, 100) for i in range(8)]
     candles[2] = bar(2, 99.5, 105.0, 99.0, 100.0)  # wick over swing, no close

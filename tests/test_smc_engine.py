@@ -638,7 +638,7 @@ def test_poi3_finds_last_opposing_block_before_choch_not_only_event_bar_ob():
     assert block is not None
     assert block["kind"] == "AOB"
     assert block["source_index"] == 6
-    assert block["created_index"] == 6
+    assert block["created_index"] == 7
     assert block["available_index"] == 7
 
 

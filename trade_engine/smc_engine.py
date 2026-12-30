@@ -116,46 +116,66 @@ def _classify_structure_break(trend, close, latest_high=None, latest_low=None,
 
         if existing is not None:
             wick_level = float(existing["wick_level"])
-            # A new bar must body-close beyond the prior sweep wick. If this
-            # bar extends the wick but does not close through the old extreme,
-            # move the confirmation threshold to the new extreme.
-            crossed = close > wick_level if direction_up else close < wick_level
-            if crossed:
-                pending.pop(key, None)
-                return {
-                    "kind": kind, "side": side, "level": wick_level,
-                    "swing_index": swing_index,
-                    "reference_kind": reference_kind, "protected": protected,
-                    "wick_confirmed": True,
-                }
-            if direction_up and bar_high is not None and float(bar_high) > wick_level:
-                existing["wick_level"] = float(bar_high)
-            elif not direction_up and bar_low is not None and float(bar_low) < wick_level:
-                existing["wick_level"] = float(bar_low)
+            if direction_up:
+                current_wick = float(bar_high) if bar_high is not None else float(close)
+                has_rejection_wick = current_wick > float(close)
+                if has_rejection_wick:
+                    existing["wick_level"] = max(wick_level, current_wick)
+                    return None
+                if close > wick_level:
+                    pending.pop(key, None)
+                    return {
+                        "kind": kind, "side": side, "level": wick_level,
+                        "swing_index": swing_index,
+                        "reference_kind": reference_kind, "protected": protected,
+                        "wick_confirmed": True,
+                    }
+            else:
+                current_wick = float(bar_low) if bar_low is not None else float(close)
+                has_rejection_wick = current_wick < float(close)
+                if has_rejection_wick:
+                    existing["wick_level"] = min(wick_level, current_wick)
+                    return None
+                if close < wick_level:
+                    pending.pop(key, None)
+                    return {
+                        "kind": kind, "side": side, "level": wick_level,
+                        "swing_index": swing_index,
+                        "reference_kind": reference_kind, "protected": protected,
+                        "wick_confirmed": True,
+                    }
             return None
 
-        crossed = close > price if direction_up else close < price
-        if crossed:
-            return {
-                "kind": kind, "side": side, "level": price,
-                "swing_index": swing_index,
-                "reference_kind": reference_kind, "protected": protected,
-                "wick_confirmed": False,
-            }
-
-        # A wick through the swing without a body close does not confirm the
-        # break. The next confirmation must close beyond this wick extreme.
-        swept = (
-            bar_high is not None and float(bar_high) > price
-            if direction_up
-            else bar_low is not None and float(bar_low) < price
-        )
-        if swept:
-            pending[key] = {
-                "wick_level": float(bar_high if direction_up else bar_low),
-                "sweep_index": None,
-                "swing_index": swing_index,
-            }
+        # A break candle that leaves a wick beyond the swing does not confirm
+        # BOS/CHoCH, even when its body closes beyond the old swing price.
+        # Confirmation is deferred until a later candle closes beyond the
+        # entire wick, as shown in Lecture 3.
+        if direction_up:
+            wick_level = float(bar_high) if bar_high is not None else float(price)
+            has_rejection_wick = wick_level > float(close) and wick_level > price
+            if has_rejection_wick:
+                pending[key] = {"wick_level": wick_level, "swing_index": swing_index}
+                return None
+            if close > price:
+                return {
+                    "kind": kind, "side": side, "level": price,
+                    "swing_index": swing_index,
+                    "reference_kind": reference_kind, "protected": protected,
+                    "wick_confirmed": False,
+                }
+        else:
+            wick_level = float(bar_low) if bar_low is not None else float(price)
+            has_rejection_wick = wick_level < float(close) and wick_level < price
+            if has_rejection_wick:
+                pending[key] = {"wick_level": wick_level, "swing_index": swing_index}
+                return None
+            if close < price:
+                return {
+                    "kind": kind, "side": side, "level": price,
+                    "swing_index": swing_index,
+                    "reference_kind": reference_kind, "protected": protected,
+                    "wick_confirmed": False,
+                }
         return None
 
     if trend == "BULLISH":
@@ -1187,13 +1207,56 @@ def _first_external_sweep_choch(candles, structure, sweep, max_wait=32):
     first = pivots[pivot_pos]
     if int(first["confirm_index"]) <= sweep_index or int(first["confirm_index"]) > sweep_index + max_wait:
         return None
+    pending_wick = None
     for i in range(int(first["confirm_index"]) + 1, min(len(candles), int(sweep["index"]) + max_wait + 1)):
-        close = _v(candles[i], "c")
-        broken = close > float(first["price"]) if side == "LONG" else close < float(first["price"])
-        if broken:
-            return {"kind": "EXTERNAL_CHOCH_UP" if side == "LONG" else "EXTERNAL_CHOCH_DOWN",
-                    "index": i, "level": float(first["price"]), "swing_index": int(first["index"]),
-                    "reference_kind": first["kind"], "protected": False}
+        bar = candles[i]
+        close, high, low = _v(bar, "c"), _v(bar, "h"), _v(bar, "l")
+        if side == "LONG":
+            if pending_wick is not None:
+                if high > close:
+                    pending_wick = max(pending_wick, high)
+                    continue
+                if close > pending_wick:
+                    return {
+                        "kind": "EXTERNAL_CHOCH_UP", "index": i,
+                        "level": pending_wick, "swing_index": int(first["index"]),
+                        "reference_kind": first["kind"], "protected": False,
+                        "wick_confirmed": True,
+                    }
+                continue
+            if high > float(first["price"]) and high > close:
+                pending_wick = high
+                continue
+            if close > float(first["price"]):
+                return {
+                    "kind": "EXTERNAL_CHOCH_UP", "index": i,
+                    "level": float(first["price"]), "swing_index": int(first["index"]),
+                    "reference_kind": first["kind"], "protected": False,
+                    "wick_confirmed": False,
+                }
+        else:
+            if pending_wick is not None:
+                if low < close:
+                    pending_wick = min(pending_wick, low)
+                    continue
+                if close < pending_wick:
+                    return {
+                        "kind": "EXTERNAL_CHOCH_DOWN", "index": i,
+                        "level": pending_wick, "swing_index": int(first["index"]),
+                        "reference_kind": first["kind"], "protected": False,
+                        "wick_confirmed": True,
+                    }
+                continue
+            if low < float(first["price"]) and low < close:
+                pending_wick = low
+                continue
+            if close < float(first["price"]):
+                return {
+                    "kind": "EXTERNAL_CHOCH_DOWN", "index": i,
+                    "level": float(first["price"]), "swing_index": int(first["index"]),
+                    "reference_kind": first["kind"], "protected": False,
+                    "wick_confirmed": False,
+                }
     return None
 
 def detect_liquidity_sweeps(candles, structure, bias_context):

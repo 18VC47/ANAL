@@ -1375,6 +1375,84 @@ def _nearest_liquidity_target(candles, structure, context, index, side, entry):
     return max(candidates) if candidates else None
 
 
+def _nearest_parent_liquidity_target(
+    candles, index, side, entry, context,
+    h1, h1_structure, h1_zones,
+    h4, h4_structure, h4_zones,
+):
+    """Target the nearest confirmed 1H/4H swing or fresh opposing HTF POI.
+
+    Execution-time mapping is causal: only fully closed 1H/4H bars and pivots
+    confirmed before the 5m entry decision can contribute. The 5m local pivot
+    target is deliberately not used as the primary target.
+    """
+    if not 0 <= int(index) < len(candles):
+        return None, None
+    decision_time = int(candles[index]["close_t"])
+    h1_idx = bisect_right([int(x["close_t"]) for x in h1], decision_time) - 1
+    h4_idx = bisect_right([int(x["close_t"]) for x in h4], decision_time) - 1
+    candidates = []
+
+    def add(level, source):
+        if level is None:
+            return
+        level = float(level)
+        if side == "LONG" and level > float(entry):
+            candidates.append((level - float(entry), level, source))
+        elif side == "SHORT" and level < float(entry):
+            candidates.append((float(entry) - level, level, source))
+
+    if side == "LONG":
+        if h1_idx >= 0:
+            for pivot in h1_structure.get("short_highs", []):
+                if int(pivot["confirm_index"]) <= h1_idx:
+                    add(pivot["price"], "1H_BSL")
+        if h4_idx >= 0:
+            for pivot in h4_structure.get("short_highs", []):
+                if int(pivot["confirm_index"]) <= h4_idx:
+                    add(pivot["price"], "4H_BSL")
+        for zone in h1_zones:
+            if (zone.get("side") == "SHORT"
+                    and int(zone["created_index"]) <= h1_idx
+                    and float(zone["low"]) > float(entry)
+                    and _zone_fresh_through(h1, zone, "SHORT", h1_idx)):
+                add(zone["low"], "1H_OPPOSING_POI")
+        for zone in h4_zones:
+            if (zone.get("side") == "SHORT"
+                    and int(zone["created_index"]) <= h4_idx
+                    and float(zone["low"]) > float(entry)
+                    and _zone_fresh_through(h4, zone, "SHORT", h4_idx)):
+                add(zone["low"], "4H_OPPOSING_POI")
+    else:
+        if h1_idx >= 0:
+            for pivot in h1_structure.get("short_lows", []):
+                if int(pivot["confirm_index"]) <= h1_idx:
+                    add(pivot["price"], "1H_SSL")
+        if h4_idx >= 0:
+            for pivot in h4_structure.get("short_lows", []):
+                if int(pivot["confirm_index"]) <= h4_idx:
+                    add(pivot["price"], "4H_SSL")
+        for zone in h1_zones:
+            if (zone.get("side") == "LONG"
+                    and int(zone["created_index"]) <= h1_idx
+                    and float(zone["high"]) < float(entry)
+                    and _zone_fresh_through(h1, zone, "LONG", h1_idx)):
+                add(zone["high"], "1H_OPPOSING_POI")
+        for zone in h4_zones:
+            if (zone.get("side") == "LONG"
+                    and int(zone["created_index"]) <= h4_idx
+                    and float(zone["high"]) < float(entry)
+                    and _zone_fresh_through(h4, zone, "LONG", h4_idx)):
+                add(zone["high"], "4H_OPPOSING_POI")
+
+    add(context.get("daily_narrative_destination_level"), "DAILY_NARRATIVE")
+    if candidates:
+        _, level, source = min(candidates, key=lambda item: (item[0], item[2]))
+        return level, source
+    return None, None
+
+
+
 
 def _signal_context_tags(context, side):
     """Compact, auditable Lecture 10/11 context tags attached to every signal."""
@@ -1801,6 +1879,14 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
     h1_structure = map_structure(h1)
     h1_fvgs = detect_fvgs(h1)
     h1_obs = detect_order_blocks(h1, h1_structure, h1_fvgs)
+    h4 = aggregate_periods(candles, "4h", base_minutes=base_minutes)
+    h4_structure = map_structure(h4) if len(h4) >= 5 else {
+        "short_highs": [], "short_lows": [], "events": [], "snapshots": []
+    }
+    h4_fvgs = detect_fvgs(h4) if len(h4) >= 3 else []
+    h4_obs = detect_order_blocks(h4, h4_structure, h4_fvgs) if len(h4) >= 5 else []
+    h1_target_zones = h1_fvgs + h1_obs
+    h4_target_zones = h4_fvgs + h4_obs
     zones = []
     for block in h1_obs:
         zones.append({
@@ -1974,9 +2060,19 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             if side == "LONG"
             else float(zone["high"]) + buffer
         )
-        target = _nearest_liquidity_target(
-            candles, structure, ctx, limit_bar, side, entry_limit
+        target, target_source = _nearest_parent_liquidity_target(
+            candles, limit_bar, side, entry_limit, ctx,
+            h1, h1_structure, h1_target_zones,
+            h4, h4_structure, h4_target_zones,
         )
+        if target is None:
+            target = _nearest_liquidity_target(
+                candles, structure, ctx, limit_bar, side, entry_limit
+            )
+            target_source = "LTF_FALLBACK" if target is not None else None
+            diagnostics["h1_ltf_target_fallback"] += 1
+        else:
+            diagnostics[f"h1_ltf_target_{target_source.lower()}"] += 1
         risk = entry_limit - stop if side == "LONG" else stop - entry_limit
         reward = (
             target - entry_limit if side == "LONG" and target is not None
@@ -2002,6 +2098,7 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             "setup": "1H_POI_REJECTION_5M_FIRST_SWING_MSS_FVG_MIDPOINT_LIMIT",
             "liquidity_source": "1H_POI_REJECTION",
             "liquidity_level": zone["mid"], "bias": ctx.get("bias"),
+            "liquidity_target_source": target_source,
             "block_type": zone["kind"],
             "premium_discount": ctx.get("premium_discount"),
             "pd_aligned": _pd_location_aligned(ctx, side),

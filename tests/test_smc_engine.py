@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 from smc_engine import (
     _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
     _first_zone_rejection, _has_fresh_poi_beyond_idm, _last_opposing_block_before_choch,
-    detect_order_blocks,
+    _nearest_parent_liquidity_target, detect_order_blocks,
     _select_first_fresh_ob_beyond_idm,
     _zone_fresh_through, _daily_narrative_destination, _hierarchical_context_tags,
     _index_daily_zone_first_touches,
@@ -297,6 +297,27 @@ def test_order_block_uses_full_block_when_overlapping_fvg_was_mitigated():
     assert block["entry_low"] == 98 and block["entry_high"] == 102
     assert block["mid"] == 100.0
 
+
+def test_h1_setup_targets_nearest_confirmed_higher_timeframe_liquidity():
+    width = 5 * 60 * 1000
+    candles = [bar(i, 100, 101, 99, 100, width=width) for i in range(48)]
+    h1 = aggregate_intraday(candles, 60, base_minutes=5)
+    h4 = aggregate_periods(candles, "4h", base_minutes=5)
+    h1_structure = {
+        "short_highs": [{"confirm_index": 2, "price": 110.0}],
+        "short_lows": [],
+    }
+    h4_structure = {
+        "short_highs": [{"confirm_index": 0, "price": 120.0}],
+        "short_lows": [],
+    }
+    target, source = _nearest_parent_liquidity_target(
+        candles, 47, "LONG", 100.0,
+        {"daily_narrative_destination_level": 130.0},
+        h1, h1_structure, [], h4, h4_structure, [],
+    )
+    assert target == 110.0
+    assert source == "1H_BSL"
 
 def test_poi1_direct_idm_entry_requires_no_fresh_poi_beyond_idm():
     candles = [bar(i, 100, 101, 99, 100) for i in range(12)]

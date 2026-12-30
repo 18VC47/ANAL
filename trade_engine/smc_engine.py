@@ -1583,6 +1583,8 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             "kind": "HTF_" + str(block["kind"]),
             "side": block["side"], "low": float(block["low"]),
             "high": float(block["high"]), "mid": float(block["mid"]),
+            "entry_low": float(block.get("entry_low", block["low"])),
+            "entry_high": float(block.get("entry_high", block["high"])),
             "created_index": int(block["created_index"]),
             "source_index": int(block.get("source_index", block["created_index"])),
         })
@@ -1747,13 +1749,15 @@ def _first_zone_rejection(candles, zone, side, start_index, max_wait):
     end = min(len(candles) - 1, int(start_index) + int(max_wait))
     midpoint = float(zone["mid"])
     low, high = float(zone["low"]), float(zone["high"])
+    entry_low = float(zone.get("entry_low", low))
+    entry_high = float(zone.get("entry_high", high))
     for i in range(int(start_index), end + 1):
         candle = candles[i]
         close = _v(candle, "c")
         invalid = close < low if side == "LONG" else close > high
         if invalid:
             return None, "invalidated_before_first_touch"
-        touched = _v(candle, "l") <= high and _v(candle, "h") >= low
+        touched = _v(candle, "l") <= entry_high and _v(candle, "h") >= entry_low
         if not touched:
             continue
         rejected = (
@@ -1803,6 +1807,8 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             "kind": "H1_" + str(block["kind"]),
             "side": block["side"], "low": float(block["low"]),
             "high": float(block["high"]), "mid": float(block["mid"]),
+            "entry_low": float(block.get("entry_low", block["low"])),
+            "entry_high": float(block.get("entry_high", block["high"])),
             "created_index": int(block["created_index"]),
             "source_index": int(block.get("source_index", block["created_index"])),
         })

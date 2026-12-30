@@ -950,6 +950,20 @@ def test_parent_poi_rejection_uses_refined_ob_fvg_overlap():
     assert reason is None
 
 
+def test_htf_poi_touch_before_structure_confirmation_consumes_zone():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(7)]
+    candles[3] = bar(3, 99.5, 100.5, 98.8, 100.2)  # retests before CHoCH is confirmed
+    zone = {
+        "low": 98.0, "high": 102.0, "mid": 99.5,
+        "entry_low": 99.0, "entry_high": 100.0,
+        "source_index": 1, "source_end_index": 2,
+        "created_index": 4, "available_index": 4,
+    }
+    index, reason = _first_zone_rejection(candles, zone, "LONG", 5, 2)
+    assert index is None
+    assert reason == "consumed_touch_before_availability"
+
+
 def test_htf_poi_requires_rejection_on_its_first_touch():
     # Pre-touch candles stay fully above the bullish POI.
     candles = [bar(i, 103, 104, 102, 103) for i in range(6)]

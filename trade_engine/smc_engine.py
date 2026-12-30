@@ -1192,6 +1192,52 @@ def detect_equal_liquidity_pools(candles, structure, tolerance_bps=5.0, max_sepa
     return sorted(pools, key=lambda p: (p["confirm_index"], p["kind"], p["level"]))
 
 
+def _first_swing_break_after_pivot(candles, pivot, side, start_index, end_index,
+                                  invalidation_zone=None):
+    """First causal body-close break of a swing, including the full wick rule."""
+    pivot_price = float(pivot["price"])
+    pending_wick = None
+    start = max(0, int(start_index))
+    end = min(len(candles) - 1, int(end_index))
+    for index in range(start, end + 1):
+        bar = candles[index]
+        close, high, low = _v(bar, "c"), _v(bar, "h"), _v(bar, "l")
+        if invalidation_zone is not None:
+            zone_low, zone_high = float(invalidation_zone["low"]), float(invalidation_zone["high"])
+            invalid = close < zone_low if side == "LONG" else close > zone_high
+            if invalid:
+                return None, "parent_poi_invalidated"
+
+        if side == "LONG":
+            if pending_wick is not None:
+                if high > close:
+                    pending_wick = max(pending_wick, high)
+                    continue
+                if close > pending_wick:
+                    return {"index": index, "level": pending_wick, "wick_confirmed": True}, None
+                continue
+            if high > pivot_price and high > close:
+                pending_wick = high
+                continue
+            if close > pivot_price:
+                return {"index": index, "level": pivot_price, "wick_confirmed": False}, None
+        else:
+            if pending_wick is not None:
+                if low < close:
+                    pending_wick = min(pending_wick, low)
+                    continue
+                if close < pending_wick:
+                    return {"index": index, "level": pending_wick, "wick_confirmed": True}, None
+                continue
+            if low < pivot_price and low < close:
+                pending_wick = low
+                continue
+            if close < pivot_price:
+                return {"index": index, "level": pivot_price, "wick_confirmed": False}, None
+
+    return None, "first_swing_not_body_closed_beyond_level"
+
+
 def _first_external_sweep_choch(candles, structure, sweep, max_wait=32):
     """Lecture-5 exception: external liquidity sweep then break of first post-sweep LTF swing."""
     if sweep.get("source") not in ("PDH", "PDL", "EQUAL_HIGH", "EQUAL_LOW"):
@@ -2206,29 +2252,29 @@ def _find_1h_rejection_5m_mss_fvg_limit_signals(
             diagnostics["h1_ltf_first_swing_confirmation_too_late"] += 1
             continue
 
-        mss_index = None
-        mss_failure = "h1_ltf_first_swing_not_broken"
-        for i in range(int(pivot["confirm_index"]) + 1,
-                       min(len(candles), first_ltf + mss_wait + 1)):
-            bar = candles[i]
-            close = _v(bar, "c")
-            invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
-            if invalid:
-                mss_failure = "h1_ltf_parent_poi_invalidated_before_mss"
-                break
-            broken = close > float(pivot["price"]) if side == "LONG" else close < float(pivot["price"])
-            if broken:
-                ctx = bias["contexts"][i]
-                if ctx.get("bias") != expected:
-                    mss_failure = "h1_ltf_macro_bias_conflict_at_mss"
-                elif ctx.get("h4_structure") != expected:
-                    mss_failure = "h1_ltf_4h_direction_conflict_at_mss"
-                else:
-                    mss_index = i
-                    mss_failure = None
-                break
+        mss_event, mss_failure = _first_swing_break_after_pivot(
+            candles, pivot, side,
+            int(pivot["confirm_index"]) + 1,
+            min(len(candles) - 1, first_ltf + mss_wait),
+            invalidation_zone=zone,
+        )
+        mss_index = int(mss_event["index"]) if mss_event else None
+        if mss_index is not None:
+            ctx = bias["contexts"][mss_index]
+            if ctx.get("bias") != expected:
+                mss_failure = "h1_ltf_macro_bias_conflict_at_mss"
+            elif ctx.get("h4_structure") != expected:
+                mss_failure = "h1_ltf_4h_direction_conflict_at_mss"
+            else:
+                mss_failure = None
         if mss_index is None:
-            diagnostics[mss_failure] += 1
+            diagnostics[
+                "h1_ltf_parent_poi_invalidated_before_mss"
+                if mss_failure == "parent_poi_invalidated"
+                else "h1_ltf_first_swing_not_broken"
+                if mss_failure == "first_swing_not_body_closed_beyond_level"
+                else mss_failure
+            ] += 1
             continue
         diagnostics["h1_ltf_mss"] += 1
 

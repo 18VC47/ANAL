@@ -3,7 +3,7 @@ name: ChartLab Guardeer SMC Research
 on:
   workflow_dispatch:
   push:
-    branches: [main, research/guardeer-lecture-rules, research/guardeer-v3-ema-volume-ablation, research/guardeer-poi5-lecture5-repair]
+    branches: [main, research/guardeer-lecture-rules, research/guardeer-v3-ema-volume-ablation, research/guardeer-poi5-lecture5-repair, research/guardeer-lecture5-countertrend-h1-wick]
     paths:
       - 'trade_engine/smc_engine.py'
       - 'trade_engine/smc_backtest.py'

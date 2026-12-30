@@ -330,7 +330,7 @@ def test_external_sweep_first_swing_choc_requires_close_beyond_full_wick():
     candles[5] = bar(5, 103.0, 106.0, 102.0, 105.5)  # extends wick
     candles[6] = bar(6, 106.0, 107.0, 105.0, 107.0)  # body closes beyond wick
     structure = {
-        "short_highs": [{"index": 1, "confirm_index": 2, "price": 100.0}],
+        "short_highs": [{"kind": "STH", "index": 1, "confirm_index": 2, "price": 100.0}],
         "short_lows": [],
     }
     sweep = {"source": "PDL", "index": 0, "side": "LONG"}
@@ -770,6 +770,7 @@ def test_external_sweep_choch_uses_first_confirmed_post_sweep_swing():
         bar(5, 102.5, 104, 101, 103),
         bar(6, 103, 104, 102, 103.5),
         bar(7, 103.5, 104, 103, 103.5),
+        bar(8, 104, 105, 103.5, 105),    # close beyond the full prior wick
     ]
     structure = {
         "short_highs": [
@@ -781,7 +782,9 @@ def test_external_sweep_choch_uses_first_confirmed_post_sweep_swing():
     sweep = {"index": 1, "side": "LONG", "source": "PDL", "level": 98.0}
     mss = _first_external_sweep_choch(candles, structure, sweep, max_wait=6)
     assert mss["kind"] == "EXTERNAL_CHOCH_UP"
-    assert mss["index"] == 4
+    assert mss["index"] == 8
+    assert mss["level"] == 104.0
+    assert mss["wick_confirmed"] is True
     assert mss["swing_index"] == 2
 
 

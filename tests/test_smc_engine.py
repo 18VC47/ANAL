@@ -586,6 +586,66 @@ def test_higher_timeframe_conflict_blocks_parent_context_ablation():
     assert narrative_conflict["parent_timeframe_context_aligned"] is False
     assert narrative_conflict["hierarchical_context_state"] == "DAILY_NARRATIVE_CONFLICT"
 
+def test_bos_wick_sweep_requires_later_body_close_beyond_sweep_wick():
+    reference = {"kind": "STH", "index": 10, "price": 100.0}
+    pending = {}
+
+    # First candle wicks above the swing but closes back below it.
+    event = _classify_structure_break(
+        "BULLISH", 99.0, latest_high=reference,
+        bar_high=105.0, bar_low=98.0, pending_breaks=pending,
+    )
+    assert event is None
+    assert pending[("BOS_UP", 10)]["wick_level"] == 105.0
+
+    # A close beyond the old swing but still below the sweep wick is not BOS.
+    event = _classify_structure_break(
+        "BULLISH", 101.0, latest_high=reference,
+        bar_high=103.0, bar_low=99.0, pending_breaks=pending,
+    )
+    assert event is None
+
+    # The next body close beyond the prior wick confirms the BOS.
+    event = _classify_structure_break(
+        "BULLISH", 106.0, latest_high=reference,
+        bar_high=107.0, bar_low=102.0, pending_breaks=pending,
+    )
+    assert event is not None
+    assert event["kind"] == "BOS_UP"
+    assert event["level"] == 105.0
+    assert event["wick_confirmed"] is True
+
+
+def test_choch_wick_sweep_requires_later_body_close_beyond_sweep_wick():
+    reference = {"kind": "ITH", "index": 8, "price": 110.0}
+    pending = {}
+
+    # In a bearish parent structure, the first upside wick is not CHoCH.
+    event = _classify_structure_break(
+        "BEARISH", 108.0, protected_high=reference,
+        bar_high=115.0, bar_low=107.0, pending_breaks=pending,
+    )
+    assert event is None
+    assert pending[("CHOCH_UP", 8)]["wick_level"] == 115.0
+
+    # Closing above the original ITH but below the sweep wick still fails.
+    event = _classify_structure_break(
+        "BEARISH", 112.0, protected_high=reference,
+        bar_high=113.0, bar_low=109.0, pending_breaks=pending,
+    )
+    assert event is None
+
+    event = _classify_structure_break(
+        "BEARISH", 116.0, protected_high=reference,
+        bar_high=117.0, bar_low=111.0, pending_breaks=pending,
+    )
+    assert event is not None
+    assert event["kind"] == "CHOCH_UP"
+    assert event["level"] == 115.0
+    assert event["protected"] is True
+    assert event["wick_confirmed"] is True
+
+
 def test_choch_requires_protected_intermediate_swing_not_minor_internal_pivot():
     high = {"kind": "STH", "index": 12, "price": 110}
     low = {"kind": "STL", "index": 14, "price": 96}

@@ -1705,6 +1705,42 @@ def _market_sweep_signal(candles, structure, bias, index, side, stop_extreme,
     }
 
 
+def _preavailability_zone_consumption(candles, zone, side, entry_low=None, entry_high=None):
+    """Return a lifecycle rejection only after price departed and then retouched.
+
+    The displacement that creates an OB/CHoCH can overlap its source candle
+    group. That is not a retest. A POI is consumed before confirmation only
+    when price first closes completely beyond the full block and a later
+    candle revisits its actionable entry region.
+    """
+    available = int(zone.get("available_index", zone.get("created_index", 0)))
+    origin = int(zone.get("source_end_index", zone.get("source_index", zone.get("created_index", 0))))
+    low, high = float(zone["low"]), float(zone["high"])
+    touch_low = float(entry_low if entry_low is not None else zone.get("entry_low", low))
+    touch_high = float(entry_high if entry_high is not None else zone.get("entry_high", high))
+    departed = False
+
+    for index in range(origin + 1, available):
+        bar = candles[index]
+        close = _v(bar, "c")
+        invalid = close < low if side == "LONG" else close > high
+        if invalid:
+            return "consumed_invalid_before_availability"
+
+        touched = _v(bar, "l") <= touch_high and _v(bar, "h") >= touch_low
+        if departed and touched:
+            return "consumed_touch_before_availability"
+
+        # Require a full close outside the block. The candle which first
+        # closes away may still have its wick overlapping the block; only a
+        # subsequent revisit is treated as a consumed retest.
+        if side == "LONG" and close > high:
+            departed = True
+        elif side == "SHORT" and close < low:
+            departed = True
+    return None
+
+
 def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
                                 setup, start_index=None, max_wait=32,
                                 stop_extreme=None, min_rr=1.5, confluences=None,
@@ -1732,18 +1768,13 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
     entry_high = float(zone.get("entry_high", zone_high))
     entry = float(zone.get("mid", (entry_low + entry_high) / 2))
 
-    # A source candle may predate the structural event that makes its POI
-    # actionable. Any interaction between source creation and confirmation
-    # consumes it, but the confirming event candle itself is not a retest.
-    for k in range(origin + 1, available):
-        prior = candles[k]
-        close = _v(prior, "c")
-        invalid = close < zone_low if side == "LONG" else close > zone_high
-        if invalid:
-            return reject("consumed_invalid_before_availability")
-        touched_before = _v(prior, "l") <= entry_high and _v(prior, "h") >= entry_low
-        if touched_before:
-            return reject("consumed_touch_before_availability")
+    # Source-to-confirmation displacement may still overlap the originating
+    # candle group. Count only a real return after a complete departure.
+    preavailability_reject = _preavailability_zone_consumption(
+        candles, zone, side, entry_low, entry_high
+    )
+    if preavailability_reject:
+        return reject(preavailability_reject)
 
     # Also reject an early touch after availability but before the permitted
     # retest window (for example, before an IDM failure confirms POI2).
@@ -2333,18 +2364,19 @@ def _zone_fresh_through(candles, zone, side, end_index):
     # Pre-confirmation interactions matter for source-candle blocks; skip the
     # structural confirmation candle because the POI only becomes actionable
     # after that bar closes.
-    ranges = (
-        range(origin + 1, available),
-        range(available + 1, int(end_index) + 1),
-    )
-    for indices in ranges:
-        for index in indices:
-            bar = candles[index]
-            close = _v(bar, "c")
-            if (close < low if side == "LONG" else close > high):
-                return False
-            if _v(bar, "l") <= high and _v(bar, "h") >= low:
-                return False
+    # Before structural confirmation, an apparent touch during the initial
+    # displacement does not consume the POI; require departure then return.
+    if _preavailability_zone_consumption(candles, zone, side):
+        return False
+
+    # After availability, any touch or invalidating close consumes the zone.
+    for index in range(available + 1, int(end_index) + 1):
+        bar = candles[index]
+        close = _v(bar, "c")
+        if (close < low if side == "LONG" else close > high):
+            return False
+        if _v(bar, "l") <= high and _v(bar, "h") >= low:
+            return False
     return True
 
 

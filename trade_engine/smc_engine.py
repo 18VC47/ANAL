@@ -1969,10 +1969,11 @@ def _last_opposing_block_before_choch(candles, event, fvg_zones, max_lookback=12
             "kind": "OB" if overlaps else "AOB",
             "side": side, "low": zone["low"], "high": zone["high"],
             "mid": (zone["low"] + zone["high"]) / 2,
-            # The block's zone originates at the opposing candle. Keeping
-            # that index lets the retest lifecycle detect any intervening tap
-            # before CHoCH made this the selected POI.
-            "created_index": source_index, "available_index": event_index,
+            # The opposing candle is the zone's origin, but the POI is not
+            # actionable until CHoCH confirms it. Lifecycle/first-touch checks
+            # must begin after availability, not at the source candle; otherwise
+            # the displacement that creates the CHoCH falsely consumes its own OB.
+            "created_index": event_index, "available_index": event_index,
             "source_index": source_index, "structure_event": event["kind"],
             "fvg_confluence": bool(overlaps),
             "fvg_zones": overlaps, "rule_status": "last_opposing_candle_before_choch",

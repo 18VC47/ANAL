@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 from smc_engine import (
     _classify_structure_break, _external_sweep_poi_block,
     _first_external_sweep_choch, _first_limit_retest_signal,
+    _preavailability_zone_consumption,
     _first_zone_rejection, _has_fresh_poi_beyond_idm, _last_opposing_block_before_choch,
     _nearest_parent_liquidity_target, detect_order_blocks,
     _select_first_fresh_ob_beyond_idm,
@@ -339,6 +340,45 @@ def test_external_sweep_first_swing_choc_requires_close_beyond_full_wick():
     assert result["index"] == 6
     assert result["level"] == 106.0
     assert result["wick_confirmed"] is True
+
+
+def test_initial_ob_displacement_overlap_does_not_consume_poi():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(10)]
+    # The initial departure/displacement overlaps the source zone, but does not
+    # close completely beyond the outer block before confirmation.
+    candles[3] = bar(3, 99.0, 101.0, 98.5, 100.5)
+    candles[4] = bar(4, 100.5, 101.8, 99.2, 101.5)
+    zone = {
+        "low": 98.0, "high": 102.0, "entry_low": 99.0, "entry_high": 100.0,
+        "source_index": 1, "source_end_index": 2,
+        "created_index": 5, "available_index": 5,
+    }
+    assert _preavailability_zone_consumption(candles, zone, "LONG") is None
+
+
+def test_initial_departure_wick_is_not_a_retest_but_later_return_consumes_poi():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(10)]
+    # This candle's wick overlaps the block, but it closes above the entire
+    # block. That establishes departure; it is not itself a retest.
+    candles[3] = bar(3, 99.0, 103.0, 98.8, 102.5)
+    candles[4] = bar(4, 102.5, 104.0, 99.5, 103.0)  # later return after departure
+    zone = {
+        "low": 98.0, "high": 102.0, "entry_low": 99.0, "entry_high": 100.0,
+        "source_index": 1, "source_end_index": 2,
+        "created_index": 5, "available_index": 5,
+    }
+    assert _preavailability_zone_consumption(candles, zone, "LONG") == "consumed_touch_before_availability"
+
+
+def test_source_poi_close_through_fails_even_before_departure():
+    candles = [bar(i, 103, 104, 102, 103) for i in range(10)]
+    candles[3] = bar(3, 99.0, 100.0, 96.0, 97.0)  # close through long OB low
+    zone = {
+        "low": 98.0, "high": 102.0, "entry_low": 99.0, "entry_high": 100.0,
+        "source_index": 1, "source_end_index": 2,
+        "created_index": 5, "available_index": 5,
+    }
+    assert _preavailability_zone_consumption(candles, zone, "LONG") == "consumed_invalid_before_availability"
 
 
 def test_poi5_uses_shared_source_faithful_block_not_eight_bar_scan():

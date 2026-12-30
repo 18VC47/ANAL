@@ -2694,12 +2694,26 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         if not s:
             i += 1
             continue
-        if s.get("entry_mode") == "LIMIT_POI_MID":
+        limit_entry = s.get("entry_mode") == "LIMIT_POI_MID"
+        if limit_entry:
             entry_i = i
-            entry = float(s["entry_limit"])
-            if not (_v(candles[entry_i], "l") <= entry <= _v(candles[entry_i], "h")):
+            limit_price = float(s["entry_limit"])
+            entry_bar = candles[entry_i]
+            opening = _v(entry_bar, "o")
+            crossed = _v(entry_bar, "l") <= limit_price <= _v(entry_bar, "h")
+            opened_through = (
+                opening <= limit_price if s["side"] == "LONG"
+                else opening >= limit_price
+            )
+            if not (crossed or opened_through):
                 i += 1
                 continue
+            # A resting limit filled at a better opening price when the market
+            # gaps through the order. Otherwise it fills at the limit.
+            entry = (
+                min(limit_price, opening) if s["side"] == "LONG"
+                else max(limit_price, opening)
+            )
         else:
             entry_i = i + 1
             entry = _v(candles[entry_i], "o")
@@ -2727,6 +2741,12 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
                 exit_price = min(opening, stop) if side == "LONG" else max(opening, stop)
                 exit_i, outcome = j, "LOSS"
                 break
+            # The limit may have filled at any point within its trigger candle.
+            # Without tick sequencing, a target hit on that same candle could
+            # have occurred before the fill; ignore same-bar profit, but retain
+            # a same-bar stop as the conservative adverse-path assumption.
+            if limit_entry and j == entry_i:
+                continue
             if target_hit:
                 exit_price, exit_i, outcome = target, j, "WIN"
                 break
@@ -2800,7 +2820,21 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
         i = int(s["signal_index"])
         if s.get("entry_mode") == "LIMIT_POI_MID":
             entry_i = i
-            entry = float(s["entry_limit"])
+            limit_price = float(s["entry_limit"])
+            bar = candles[entry_i]
+            opening = _v(bar, "o")
+            crossed = _v(bar, "l") <= limit_price <= _v(bar, "h")
+            opened_through = (
+                opening <= limit_price if s["side"] == "LONG"
+                else opening >= limit_price
+            )
+            if crossed or opened_through:
+                entry = (
+                    min(limit_price, opening) if s["side"] == "LONG"
+                    else max(limit_price, opening)
+                )
+            else:
+                entry = None
         elif i + 1 < len(candles):
             entry_i = i + 1
             entry = _v(candles[entry_i], "o")
@@ -2810,7 +2844,7 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
         risk = reward = actual_rr = cost_r = None
         if entry_i is None:
             reason = "no_entry_bar"
-        elif not (_v(candles[entry_i], "l") <= entry <= _v(candles[entry_i], "h")):
+        elif entry is None:
             reason = "limit_not_touched"
         else:
             stop, target, side = float(s["stop"]), float(s["target"]), s["side"]

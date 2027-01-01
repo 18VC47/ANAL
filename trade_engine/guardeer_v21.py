@@ -859,6 +859,158 @@ def _poi_post_touch_metrics(candles: list[dict], zone: dict, touch_index: int,
     }
 
 
+def _sweep_zone_record(bars: list[dict], source_tf: str, index: int,
+                       side: str, poi_path: str, anchor_index: int,
+                       close5_times: list[int], event_kind: str | None = None) -> dict | None:
+    """Create a causal IFSC/reclaim candle POI, available only after its source close."""
+    bar = bars[index]
+    available_at = int(bar["close_t"])
+    first5 = bisect_right(close5_times, available_at)
+    if first5 >= len(close5_times) - 2:
+        return None
+    low, high = _v(bar, "l"), _v(bar, "h")
+    if high <= low:
+        return None
+    return {
+        "kind": "SWEEP", "side": side,
+        "low": low, "high": high, "full_low": low, "full_high": high,
+        "mid": (low + high) / 2, "mean_threshold": (low + high) / 2,
+        "created_index": index, "source_start_index": index,
+        "source_indices": [index], "fvg_indices": [],
+        "associated_fvg_index": None, "fvg_confluence": False,
+        "idm_index": anchor_index, "idm_fvg_window_start": None,
+        "idm_anchor_available": True, "event_kind": event_kind or poi_path,
+        "source_tf": source_tf, "source_bar_index": index,
+        "available_close_t": available_at, "first_5m_index": first5,
+        "volume_imbalance_confluence": False, "bpr_confluence": False,
+        "poi_path": poi_path, "poi_path_anchor_index": anchor_index,
+    }
+
+
+def detect_lecture6_sweep_pois(bars: list[dict], structure: dict, source_tf: str,
+                               close5_times: list[int], event_sweep_window: int = 12) -> list[dict]:
+    """Detect IDM IFSC, ITH/ITL IFSC and BOS/CHoCH reclaim POIs.
+
+    A POI is a wick-through / close-back candle at a previously confirmed swing
+    or break level. It is not a raw wick-only touch and is tradable only after
+    the source candle closes.
+    """
+    out: list[dict] = []
+    used_internal: set[tuple[str, int]] = set()
+    used_intermediate: set[tuple[str, int]] = set()
+
+    for i, snapshot in enumerate(structure["snapshots"]):
+        trend = snapshot.get("trend", "NEUTRAL")
+        bar = bars[i]
+        low, high, close = _v(bar, "l"), _v(bar, "h"), _v(bar, "c")
+        if trend == "BULLISH":
+            pivot = snapshot.get("short_swing_low")
+            side = "LONG"
+            if pivot and int(pivot["confirm_index"]) < i:
+                key = (side, int(pivot["index"]))
+                if key not in used_internal and low < float(pivot["price"]) and close > float(pivot["price"]):
+                    zone = _sweep_zone_record(bars, source_tf, i, side,
+                                              "IDM_SWEEP_IFSC", int(pivot["index"]),
+                                              close5_times, "IDM_SWEEP")
+                    if zone:
+                        out.append(zone); used_internal.add(key)
+        elif trend == "BEARISH":
+            pivot = snapshot.get("short_swing_high")
+            side = "SHORT"
+            if pivot and int(pivot["confirm_index"]) < i:
+                key = (side, int(pivot["index"]))
+                if key not in used_internal and high > float(pivot["price"]) and close < float(pivot["price"]):
+                    zone = _sweep_zone_record(bars, source_tf, i, side,
+                                              "IDM_SWEEP_IFSC", int(pivot["index"]),
+                                              close5_times, "IDM_SWEEP")
+                    if zone:
+                        out.append(zone); used_internal.add(key)
+
+        # Nested ITH/ITL is the three-candle intermediate swing / last defence.
+        if trend == "BULLISH":
+            pivot = snapshot.get("swing_low")
+            side = "LONG"
+            if pivot and int(pivot["confirm_index"]) < i:
+                key = (side, int(pivot["index"]))
+                if key not in used_intermediate and low < float(pivot["price"]) and close > float(pivot["price"]):
+                    zone = _sweep_zone_record(bars, source_tf, i, side,
+                                              "ITH_ITL_SWEEP_IFSC", int(pivot["index"]),
+                                              close5_times, "PROTECTED_ITL_SWEEP")
+                    if zone:
+                        out.append(zone); used_intermediate.add(key)
+        elif trend == "BEARISH":
+            pivot = snapshot.get("swing_high")
+            side = "SHORT"
+            if pivot and int(pivot["confirm_index"]) < i:
+                key = (side, int(pivot["index"]))
+                if key not in used_intermediate and high > float(pivot["price"]) and close < float(pivot["price"]):
+                    zone = _sweep_zone_record(bars, source_tf, i, side,
+                                              "ITH_ITL_SWEEP_IFSC", int(pivot["index"]),
+                                              close5_times, "PROTECTED_ITH_SWEEP")
+                    if zone:
+                        out.append(zone); used_intermediate.add(key)
+
+    # A completed BOS/CHoCH level can become a separate sweep/reclaim POI.
+    for event in structure.get("events", []):
+        event_index = int(event["index"])
+        side = event.get("side")
+        level = float(event["level"])
+        end = min(len(bars), event_index + max(2, int(event_sweep_window)) + 1)
+        for i in range(event_index + 1, end):
+            bar = bars[i]
+            reclaimed = (
+                _v(bar, "l") < level and _v(bar, "c") > level
+                if side == "LONG" else
+                _v(bar, "h") > level and _v(bar, "c") < level
+            )
+            if reclaimed:
+                poi_path = ("BOS_SWEEP_IFSC" if event["kind"].startswith("BOS")
+                            else "CHOCH_SWEEP_IFSC")
+                zone = _sweep_zone_record(bars, source_tf, i, side, poi_path,
+                                          event_index, close5_times, event["kind"])
+                if zone:
+                    zone["swept_structure_level"] = level
+                    out.append(zone)
+                break
+    return out
+
+
+def add_lecture6_ob_poi_routes(zones: list[dict], structure: dict,
+                               source_tf: str) -> list[dict]:
+    """Expose first OB after IDM and last OB before BOS/CHoCH as separate routes."""
+    out: list[dict] = []
+    for zone in zones:
+        if zone.get("source_tf") != source_tf:
+            continue
+        event_kind = str(zone.get("event_kind", "BOS"))
+        out.append({**zone, "poi_path": "BASE_OB_AOB"})
+        last_route = ("LAST_OB_BEFORE_CHOCH" if event_kind.startswith("CHOCH")
+                      else "LAST_OB_BEFORE_BOS")
+        out.append({**zone, "poi_path": last_route})
+
+    idm_by_event = idm_fvg_windows(structure)
+    for event in structure.get("events", []):
+        event_i = int(event["index"])
+        event_side = event.get("side")
+        idm = idm_by_event.get(event_i)
+        if not idm:
+            continue
+        idm_i = int(idm["idm_index"])
+        candidates = [
+            z for z in zones
+            if z.get("source_tf") == source_tf and z.get("side") == event_side
+            and idm_i <= int(z["created_index"]) <= event_i
+        ]
+        if candidates:
+            first_zone = min(candidates, key=lambda z: int(z["created_index"]))
+            out.append({
+                **first_zone, "poi_path": "FIRST_OB_AFTER_IDM",
+                "poi_path_anchor_index": idm_i,
+                "poi_path_terminal_event": event.get("kind"),
+            })
+    return out
+
+
 def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                      allow_1h_reversal: bool = False,
                      enable_topdown_matrix: bool = False) -> tuple[list[dict], dict]:

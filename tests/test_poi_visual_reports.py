@@ -7,6 +7,7 @@ import csv
 
 from poi_visual_reports import (
     summarise_poi_journal, write_poi_lifecycle_csv, write_trade_charts_html,
+    write_poi_touch_charts_html,
 )
 
 
@@ -63,3 +64,25 @@ def test_poi_lifecycle_csv_and_self_contained_trade_chart_are_written(tmp_path):
     assert "5M FVG created" in document
     assert "HTF POI" in document
     assert "₹-40.00" in document
+
+
+
+def test_poi_touch_chart_shows_zone_and_no_touch_status(tmp_path):
+    candles = [
+        {"t": i * 300000, "close_t": i * 300000 + 299999,
+         "o": 100 + i, "h": 102 + i, "l": 99 + i, "c": 101 + i}
+        for i in range(8)
+    ]
+    pois = [{
+        "poi_id": "4H|OB|LONG|1", "source_tf": "4H", "kind": "OB",
+        "side": "LONG", "status": "UNTOUCHED_EXPIRED",
+        "first_5m_index": 1, "first_touch_index": None,
+        "zone_low": 99, "zone_high": 101, "full_low": 98, "full_high": 102,
+    }]
+    chart = write_poi_touch_charts_html(candles, pois, tmp_path / "poi.html")
+    document = chart.read_text(encoding="utf-8")
+    assert "<svg" in document
+    assert "UNTOUCHED_EXPIRED" in document
+    assert "No first touch observed" in document
+    assert "Full block" in document
+    assert "Active POI zone" in document

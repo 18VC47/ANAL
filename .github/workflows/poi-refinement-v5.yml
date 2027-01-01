@@ -41,7 +41,6 @@ jobs:
           python poi_refinement_v5.py \
             --days 1460 \
             --max-candles 430000 \
-            --source archive \
             --fee-bps 5 \
             --slippage-bps 2 \
             --output-dir ../reports/poi_refinement_v5

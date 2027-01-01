@@ -1030,6 +1030,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
     structure15 = structure_map(candles15)
     structure30m = structure_map(candles30m)
     structure1h = structure_map(candles1h)
+    structure1h_nested = structure_map(candles1h, nested=True)
     structure4h = structure_map(candles4h, nested=True)
     structure1d = structure_map(candles1d, nested=True) if enable_topdown_matrix else None
     structure5 = structure_map(candles5) if enable_topdown_matrix else None
@@ -1128,7 +1129,25 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                 "volume_imbalance_confluence": vi_overlap,
                 "bpr_confluence": bpr_overlap,
             })
-    zones.sort(key=lambda z: z["first_5m_index"])
+    # Expand standard OB/AOB candidates into Lecture 6's separate POI routes.
+    # The same price zone can have multiple route labels; the lifecycle key below
+    # keeps those hypotheses separate for backtesting.
+    base_zones = list(zones)
+    lecture6_routes = []
+    for tf, bars, obs_structure, sweep_structure in (
+        ("4H", candles4h, structure4h, structure4h),
+        ("1H", candles1h, structure1h, structure1h_nested),
+    ):
+        tf_zones = [z for z in base_zones if z.get("source_tf") == tf]
+        lecture6_routes.extend(add_lecture6_ob_poi_routes(
+            tf_zones, obs_structure, tf
+        ))
+        lecture6_routes.extend(detect_lecture6_sweep_pois(
+            bars, sweep_structure, tf, close5_times,
+            event_sweep_window=12 if tf == "4H" else 24,
+        ))
+    zones = lecture6_routes
+    zones.sort(key=lambda z: (z["first_5m_index"], z.get("poi_path", "")))
 
     signals = []
     midpoint_close_signals = []
@@ -1143,6 +1162,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
         zone_key = (
             zone["source_tf"], zone["kind"], side, int(zone["created_index"]),
             round(float(zone["full_low"]), 2), round(float(zone["full_high"]), 2),
+            zone.get("poi_path", "BASE"),
         )
         if zone_key in seen_zone_keys:
             diagnostics["duplicate_poi_zones_skipped"] += 1
@@ -1151,6 +1171,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
         zone_id = "|".join(map(str, zone_key))
         audit = {
             "poi_id": zone_id, "source_tf": zone["source_tf"], "kind": zone["kind"],
+            "poi_path": zone.get("poi_path", "BASE"),
             "side": side, "created_index": int(zone["created_index"]),
             "source_start_index": int(zone["source_start_index"]),
             "available_close_t": int(zone["available_close_t"]),
@@ -1197,7 +1218,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
             # The full block's far edge can be wicked through before the
             # active OB/AOB retest geometry is accepted. Such a zone is spent,
             # even when it closes back inside the original block.
-            if _full_block_mitigation_hit(bar, zone):
+            if zone["kind"] in ("OB", "AOB") and _full_block_mitigation_hit(bar, zone):
                 if use_mean_threshold:
                     threshold = float(mean_threshold)
                     touched = _v(bar, "l") <= threshold <= _v(bar, "h")

@@ -789,3 +789,5 @@ if __name__ == "__main__":
     parser.add_argument("--output-dir", default="reports/swing_intraday_v4")
     args = parser.parse_args()
     run(args.days, args.max_candles, args.fee_bps, args.slippage_bps, args.output_dir)
+
+# V4 research workflow trigger: run isolated tests and historical experiments.

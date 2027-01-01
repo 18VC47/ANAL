@@ -1,0 +1,55 @@
+name: ChartLab Simple Swing-to-Swing POI Backtest
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - research/swing-poi-simple-v1
+    paths:
+      - 'trade_engine/swing_poi_backtest.py'
+      - 'trade_engine/research_market_data.py'
+      - 'tests/test_swing_poi_backtest.py'
+      - '.github/workflows/swing-poi-backtest.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chartlab-swing-poi-simple-backtest
+  cancel-in-progress: false
+
+jobs:
+  test-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout isolated research branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python -m pip install --upgrade pytest
+      - name: Run strategy tests
+        run: python -m pytest -q tests/test_swing_poi_backtest.py
+      - name: Run two-year BTCUSDT swing POI backtest
+        run: |
+          python trade_engine/swing_poi_backtest.py \
+            --days 730 \
+            --max-candles 220000 \
+            --fee-bps 5 \
+            --slippage-bps 2 \
+            --output-dir reports/swing_poi
+      - name: Upload swing POI report and trades
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chartlab-simple-swing-poi-backtest
+          path: |
+            reports/swing_poi/swing_poi_report.json
+            reports/swing_poi/swing_poi_all_trades.csv
+          if-no-files-found: warn
+          retention-days: 30

@@ -1455,6 +1455,21 @@ def _select_filter_variant_on_train(results: dict, minimum_trades: int = 30) -> 
     }
 
 
+def _out_of_sample_edge_gate(metrics: dict | None, minimum_trades: int = 20) -> bool:
+    """Conservative holdout gate; a green train result alone is never enough."""
+    if not metrics:
+        return False
+    pf = metrics.get("profit_factor")
+    expectancy = metrics.get("expectancy_r")
+    drawdown = metrics.get("max_drawdown_pct")
+    return (
+        int(metrics.get("trades") or 0) >= int(minimum_trades)
+        and pf is not None and float(pf) >= 1.05
+        and expectancy is not None and float(expectancy) > 0
+        and drawdown is not None and float(drawdown) <= 20.0
+    )
+
+
 def build_walk_forward_report(candles: list[dict], signals: list[dict],
                               fee_bps: float = 5.0, slippage_bps: float = 2.0) -> dict:
     """Fixed chronological 60/20/20 split; filters are declared before test."""
@@ -1522,6 +1537,19 @@ def build_walk_forward_report(candles: list[dict], signals: list[dict],
     selection["test"] = (
         results[selected_variant]["segments"]["test"] if selected_variant else None
     )
+    selection["validation_gate_pass"] = _out_of_sample_edge_gate(selection["validation"])
+    selection["test_gate_pass"] = _out_of_sample_edge_gate(selection["test"])
+    selection["paper_eligible"] = bool(
+        selected_variant is not None
+        and selection["validation_gate_pass"]
+        and selection["test_gate_pass"]
+    )
+    selection["decision"] = (
+        "PAPER_CANDIDATE_ONLY_REQUIRES_MANUAL_REVIEW"
+        if selection["paper_eligible"]
+        else "NOT_ELIGIBLE_NO_SUFFICIENT_POSITIVE_HOLDOUT_EDGE"
+    )
+    selection["holdout_gate_minimum_trades"] = 20
     test_start, test_end = segments["test"]
     base_test_trades = simulate(candles, signals, test_start, test_end, fee_bps, slippage_bps)
     hourly_profile = {}

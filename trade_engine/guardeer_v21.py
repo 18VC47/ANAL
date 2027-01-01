@@ -1545,11 +1545,12 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                     else signal_entry_ref - target_rr * risk
                                 )
                                 model = f"{entry_tf}_RR_{target_rr:.2f}"
-                                topdown_matrix[model].append({
+                                signal_record = {
                                     "signal_index": signal_index, "side": side,
                                     "entry_tf": entry_tf, "setup_type": "SWEEP_PLUS_15M_PRIOR_SWING_SHIFT" if countertrend else "HTF_CONTINUATION_PRIOR_SWING_BREAK",
                                     "confirmation_rule": "15M prior swing break after sweep" if countertrend and entry_tf == "15M" else "prior confirmed swing break",
                                     "poi_tf": matrix_zone["source_tf"], "poi_module": matrix_zone["kind"],
+                                    "poi_path": matrix_zone.get("poi_path", "BASE"),
                                     "poi_created_index": int(matrix_zone["created_index"]),
                                     "matrix_touch_index": int(matrix_touch_index),
                                     "confirmation_index": confirm_idx,
@@ -1568,7 +1569,10 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                     "countertrend": bool(countertrend),
                                     "recent_liquidity_sweep": bool(recent_sweep_touch),
                                     "poi_location_aligned": bool(location_aligned),
-                                })
+                                }
+                                topdown_matrix[model].append(signal_record)
+                                route_model = f"{model}__{matrix_zone.get('poi_path', 'BASE')}"
+                                topdown_matrix[route_model].append(signal_record)
 
         # Legacy strategy still uses its stricter 4H continuation / gated reversal path.
         if touch_index is None:

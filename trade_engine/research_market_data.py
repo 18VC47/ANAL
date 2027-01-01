@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 BASE_URL = "https://api.binance.com/api/v3/klines"
 ARCHIVE_BASE = "https://data.binance.vision/data/spot"
@@ -101,9 +101,38 @@ def _fetch_archive_history(interval: str, days: int, max_candles: int, end_ms: i
     )
 
     rows = []
+    # Leave a small publication buffer for the most recent daily archive files.
+    safe_complete_day = current.date() - timedelta(days=2)
     month = first_month
     while (month.year, month.month) < (current_month.year, current_month.month):
-        rows.extend(_download_archive_rows(_archive_url(interval, month.year, month.month)))
+        monthly_url = _archive_url(interval, month.year, month.month)
+        try:
+            rows.extend(_download_archive_rows(monthly_url))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            # Some venues/files publish monthly ZIPs several days after month-end.
+            # Fall back to the daily ZIPs for that month; do not fabricate the latest
+            # candles if Binance has not published the newest daily file yet.
+            day = month.date()
+            if month.month == 12:
+                next_month = month.replace(year=month.year + 1, month=1)
+            else:
+                next_month = month.replace(month=month.month + 1)
+            last_day = (next_month - timedelta(days=1)).date()
+            while day <= last_day:
+                daily_url = _archive_url(interval, day.year, day.month, day.day)
+                try:
+                    rows.extend(_download_archive_rows(daily_url))
+                except urllib.error.HTTPError as daily_exc:
+                    if daily_exc.code == 404 and day > safe_complete_day:
+                        break
+                    if daily_exc.code == 404:
+                        raise RuntimeError(
+                            f"Missing historical Binance daily archive: {daily_url}"
+                        ) from daily_exc
+                    raise
+                day += timedelta(days=1)
         if month.month == 12:
             month = month.replace(year=month.year + 1, month=1)
         else:
@@ -117,9 +146,11 @@ def _fetch_archive_history(interval: str, days: int, max_candles: int, end_ms: i
         try:
             rows.extend(_download_archive_rows(url))
         except urllib.error.HTTPError as exc:
+            if exc.code == 404 and day > safe_complete_day:
+                break
             if exc.code == 404:
                 raise RuntimeError(
-                    f"Expected completed Binance archive is not available yet: {url}"
+                    f"Missing completed Binance daily archive: {url}"
                 ) from exc
             raise
         day += timedelta(days=1)

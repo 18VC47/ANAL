@@ -843,6 +843,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
     structure30m = structure_map(candles30m)
     structure1h = structure_map(candles1h)
     structure4h = structure_map(candles4h, nested=True)
+    structure1d = structure_map(candles1d, nested=True) if enable_topdown_matrix else None
     structure5 = structure_map(candles5) if enable_topdown_matrix else None
     fvgs1h = detect_fvgs(candles1h)
     fvgs4h = detect_fvgs(candles4h)
@@ -1221,11 +1222,13 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                         # If Daily opposes but 4H/1H agree, do not kill a valid intraday
                         # continuation. Daily path is recorded as context, not a hard gate.
                         daily_dir_touch = daily_direction[touch_d1i]
+                        daily_trend_touch = structure1d["snapshots"][touch_d1i]["trend"]
+                        daily_aligned_touch = daily_trend_touch == expected
                         h1_aligned_touch = h1_trend_touch == expected
                         context_score = (
                             2 * int(h4_trend_touch == expected)
                             + int(h1_aligned_touch)
-                            + int(daily_dir_touch == (1 if side == "LONG" else -1))
+                            + int(daily_aligned_touch)
                         )
                         tf_specs = [
                             ("30M", candles30m, structure30m, touch30_idx, close30_times, 24),
@@ -1333,7 +1336,8 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                     "planned_rr": target_rr,
                                     "target_liquidity": round(liq_target, 8),
                                     "daily_path_direction": int(daily_dir_touch),
-                                    "daily_aligned": daily_dir_touch == (1 if side == "LONG" else -1),
+                                    "daily_trend": daily_trend_touch,
+                                    "daily_aligned": bool(daily_aligned_touch),
                                     "h4_trend": h4_trend_touch, "h1_trend": h1_trend_touch,
                                     "h4_aligned": h4_trend_touch == expected,
                                     "h1_aligned": h1_aligned_touch,

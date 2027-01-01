@@ -208,6 +208,27 @@ def _split_stats(trades, start, train_end, val_end, end):
     return result
 
 
+def cap_target_by_rr(entry, stop, target, side, cap_rr):
+    """Return a target clipped to cap_rr times actual entry-to-stop distance."""
+    if cap_rr is None or entry <= 0:
+        return target
+    risk_distance = abs(entry - stop)
+    cap_level = (entry + risk_distance * cap_rr if side == "LONG"
+                 else entry - risk_distance * cap_rr)
+    return min(target, cap_level) if side == "LONG" else max(target, cap_level)
+
+
+def poi_within_max_age(confirm_t, touch_t, max_age_hours):
+    """Check POI age at first touch; None means no age restriction."""
+    return max_age_hours is None or (
+        0 <= touch_t - confirm_t <= max_age_hours * 3_600_000
+    )
+
+
+def max_setup_wait_bars(hours):
+    return max(1, int(hours * 60 / 5))
+
+
 def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
                 entry_minutes=15, zone_source="1h", min_rr=1.0,
                 target_cap_rr=None, max_hold_hours=24,
@@ -247,7 +268,7 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
     pending = None
     position = None
     cooldown_until = -1
-    max_wait_bars = max(1, int(max_setup_wait_hours * 60 / 5))
+    max_wait_bars = max_setup_wait_bars(max_setup_wait_hours)
     max_hold_bars = max(1, int(max_hold_hours * 60 / 5))
     round_trip_cost = 2.0 * (fee_bps + slippage_bps) / 10_000.0
 
@@ -288,11 +309,7 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
             stop, target = pending["stop"], pending["target"]
             # True target cap: clip a distant POI target to N times actual entry risk.
             # This differs from merely rejecting trades whose natural RR exceeds N.
-            if target_cap_rr is not None and entry:
-                risk_distance = abs(entry - stop)
-                cap_level = (entry + risk_distance * target_cap_rr if side == "LONG"
-                             else entry - risk_distance * target_cap_rr)
-                target = min(target, cap_level) if side == "LONG" else max(target, cap_level)
+            target = cap_target_by_rr(entry, stop, target, side, target_cap_rr)
             risk_frac = abs(entry - stop) / entry if entry else 0.0
             reward_frac = (
                 (target - entry) / entry if side == "LONG" and entry
@@ -435,8 +452,7 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
                 if ((trend == 1 and z["kind"] == "demand")
                     or (trend == -1 and z["kind"] == "supply"))
                 and (
-                    max_poi_age_hours is None
-                    or (now - z["confirm_t"]) <= max_poi_age_hours * 3_600_000
+                    poi_within_max_age(z["confirm_t"], now, max_poi_age_hours)
                 )
             ]
             if eligible:
@@ -586,20 +602,7 @@ def run(days=1460, max_candles=430000, fee_bps=5.0, slippage_bps=2.0,
     for spec in specs:
         key = spec["name"]
         kwargs = dict(spec["kwargs"])
-        trades = run_variant(
-            base, zones_1h, zones_4h, pivots_15m, htf_swings,
-            entry_minutes=15, zone_source="1h", min_rr=1.0,
-            max_hold_hours=24, max_setup_wait_hours=24,
-            max_poi_age_hours=None, stop_pad_atr=0.10,
-            retest_tolerance_atr=0.10, retest_atr_source="signal",
-            side_filter="BOTH", fee_bps=fee_bps, slippage_bps=slippage_bps,
-            **{k: v for k, v in kwargs.items()
-               if k not in ("max_hold_hours", "max_setup_wait_hours",
-                            "max_poi_age_hours", "stop_pad_atr",
-                            "retest_tolerance_atr", "retest_atr_source",
-                            "target_cap_rr")},
-        ) if False else None
-        # Explicitly merge defaults and variant overrides without duplicate kwargs.
+        # Merge defaults with a single controlled ablation override.
         settings = {
             "entry_minutes": 15, "zone_source": "1h", "min_rr": 1.0,
             "target_cap_rr": None, "max_hold_hours": 24,

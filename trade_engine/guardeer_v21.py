@@ -945,6 +945,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                     )
                     if touched:
                         audit.update({
+                            "touch_window_complete": True,
                             "first_touch_index": i,
                             "first_touch_time": int(bar["t"]),
                             "first_touch_open": round(_v(bar, "o"), 2),
@@ -957,6 +958,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                             "effective_high": round(hi, 2),
                             **_poi_post_touch_metrics(candles5, zone, i, lo, hi),
                         })
+                        diagnostics["poi_first_touches"] += 1
                     break
             else:
                 touched = _v(bar, "l") <= hi and _v(bar, "h") >= lo

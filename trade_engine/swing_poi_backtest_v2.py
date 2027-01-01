@@ -142,6 +142,15 @@ def update_zone_lifecycle(active, bar, invalidated):
     return still_active, touched_now
 
 
+def mss_break_after_pivot_confirmed(side, pivot, previous_bar, current_bar, touch_t):
+    """A real close-cross after the execution swing is confirmed and after POI touch."""
+    if pivot["pivot_t"] <= touch_t or pivot["confirm_t"] > previous_bar["close_t"]:
+        return False
+    if side == "LONG":
+        return previous_bar["c"] <= pivot["price"] < current_bar["c"]
+    return previous_bar["c"] >= pivot["price"] > current_bar["c"]
+
+
 def _target_zone(all_zones, side, price, now, invalidated):
     """Nearest known, forward, still-unmitigated opposing POI."""
     wanted = "supply" if side == "LONG" else "demand"
@@ -453,16 +462,16 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
                 pidx = bisect.bisect_right(exec_high_times, prev_close_t) - 1
                 if pidx >= 0:
                     p = exec_highs[pidx]
-                    if (p["pivot_t"] > setup["touch_t"]
-                            and prev_bar["c"] <= p["price"] < sbar["c"]):
+                    if mss_break_after_pivot_confirmed(
+                            "LONG", p, prev_bar, sbar, setup["touch_t"]):
                         setup["mss_level"] = p["price"]
                         setup["confirm_t"] = now
             else:
                 pidx = bisect.bisect_right(exec_low_times, prev_close_t) - 1
                 if pidx >= 0:
                     p = exec_lows[pidx]
-                    if (p["pivot_t"] > setup["touch_t"]
-                            and prev_bar["c"] >= p["price"] > sbar["c"]):
+                    if mss_break_after_pivot_confirmed(
+                            "SHORT", p, prev_bar, sbar, setup["touch_t"]):
                         setup["mss_level"] = p["price"]
                         setup["confirm_t"] = now
             continue

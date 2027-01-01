@@ -1286,8 +1286,8 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                             # after the 15M CHoCH; never enter before reversal confirmation.
                             if countertrend and entry_tf != "15M":
                                 confirm_close_t = int(tf_bars[int(confirmation["index"])]["close_t"])
-                                choch_close_t = int(candles15[int(reversal_choch["index"])]["close_t"])
-                                if confirm_close_t <= choch_close_t:
+                                shift_close_t = int(candles15[int(reversal_shift_15["index"])]["close_t"])
+                                if confirm_close_t <= shift_close_t:
                                     continue
                             confirm_idx = int(confirmation["index"])
                             signal_index = bisect_right(
@@ -1361,7 +1361,8 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                 model = f"{entry_tf}_RR_{target_rr:.2f}"
                                 topdown_matrix[model].append({
                                     "signal_index": signal_index, "side": side,
-                                    "entry_tf": entry_tf, "setup_type": "SWEEP_PLUS_15M_PRIOR_SWING_SHIFT" if countertrend else "HTF_CONTINUATION_PRIOR_SWING_BREAK",\n                                    "confirmation_rule": "15M prior swing break after sweep" if countertrend and entry_tf == "15M" else "prior confirmed swing break",
+                                    "entry_tf": entry_tf, "setup_type": "SWEEP_PLUS_15M_PRIOR_SWING_SHIFT" if countertrend else "HTF_CONTINUATION_PRIOR_SWING_BREAK",
+                                    "confirmation_rule": "15M prior swing break after sweep" if countertrend and entry_tf == "15M" else "prior confirmed swing break",
                                     "poi_tf": zone["source_tf"], "poi_module": zone["kind"],
                                     "poi_created_index": int(zone["created_index"]),
                                     "touch_index": int(touch_index),

@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: chartlab-poi-refinement-v5
+  group: chartlab-poi-refinement-v5-indexed
   cancel-in-progress: false
 
 jobs:

@@ -245,6 +245,7 @@ def write_trade_charts_html(candles, trades, path, max_charts=18):
         poi_kind = html.escape(str(trade.get("poi_module", "")))
         pnl = float(trade.get("net_pnl_10000", 0.0))
         risk_pnl = float(trade.get("net_pnl_for_100_inr_risk", 0.0))
+        svg_markup = "".join(parts)
         sections.append(
             f'<section class="trade"><h2>Trade {number}: {side} · {poi_tf} {poi_kind}</h2>'
             f'<p>Outcome: <b>{html.escape(str(trade.get("outcome", "")))}</b> · '
@@ -253,7 +254,7 @@ def write_trade_charts_html(candles, trades, path, max_charts=18):
             f'<p>Entry {float(trade.get("entry", 0)):,.2f} · '
             f'Stop {float(trade.get("stop", 0)):,.2f} · '
             f'Target {float(trade.get("target", 0)):,.2f} · '
-            f'Net R {float(trade.get("net_r", 0)):.3f}</p>{''.join(parts)}</section>'
+            f'Net R {float(trade.get("net_r", 0)):.3f}</p>{svg_markup}</section>'
         )
     body = ''.join(sections) if sections else (
         '<p>No completed Test-segment trades were available to chart. '

@@ -1402,7 +1402,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
         # Independent top-down entry matrix: a POI touch is not discarded merely
         # because the legacy 15M -> 5M FVG-retest chain later fails. Daily/4H/1H
         # define context; 30M/15M/5M define three separately backtested entries.
-        if enable_topdown_matrix and matrix_matrix_touch_index is not None:
+        if enable_topdown_matrix and matrix_touch_index is not None:
             touch_h4i, touch_h1i, touch_d1i = (
                 h4_to_5[matrix_touch_index], h1_to_5[matrix_touch_index], d1_to_5[matrix_touch_index]
             )

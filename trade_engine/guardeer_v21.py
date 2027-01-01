@@ -916,6 +916,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
 
     signals = []
     midpoint_close_signals = []
+    mss_direct_signals = []
     diagnostics = defaultdict(int)
     seen_zone_keys = set()
     poi_journal = []
@@ -1160,6 +1161,207 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
         audit["mss_15m_swing_index"] = int(mss["swing_index"])
         audit["mss_15m_level"] = round(float(mss["level"]), 2)
         diagnostics["mss_confirmed"] += 1
+
+        # Separate simple-entry ablation: a completed 15m MSS is sufficient;
+        # execution is the next 5m open without waiting for a 5m FVG retest.
+        direct_signal_index = mss5_index - 1
+        if direct_signal_index >= 0 and atr5[direct_signal_index] is not None:
+            direct_h4i = h4_to_5[direct_signal_index]
+            direct_d1i = d1_to_5[direct_signal_index]
+            direct_h1i = h1_to_5[direct_signal_index]
+            direct_m30i = m30_to_5[direct_signal_index]
+            direct_w1i = w1_to_5[direct_signal_index]
+            direct_moi = mo_to_5[direct_signal_index]
+            direct_h4_trend = (
+                structure4h["snapshots"][direct_h4i]["trend"]
+                if direct_h4i >= 0 else "NEUTRAL"
+            )
+            expected_trend = "BULLISH" if side == "LONG" else "BEARISH"
+            if direct_h4_trend != expected_trend:
+                diagnostics["mss_direct_wrong_4h_bias"] += 1
+            elif direct_d1i < 0:
+                diagnostics["mss_direct_missing_daily_context"] += 1
+            else:
+                poi_low = (
+                    float(zone["effective_low"]) if zone.get("effective_low") is not None
+                    else float(zone["low"])
+                )
+                poi_high = (
+                    float(zone["effective_high"]) if zone.get("effective_high") is not None
+                    else float(zone["high"])
+                )
+                direct_entry = _v(candles5[direct_signal_index], "c")
+                direct_targets = []
+                if side == "LONG":
+                    for pivot in structure4h["highs"]:
+                        if pivot["confirm_index"] <= direct_h4i and pivot["price"] > direct_entry:
+                            swept = any(
+                                _v(candles4h[k], "h") >= pivot["price"]
+                                for k in range(pivot["confirm_index"] + 1, direct_h4i + 1)
+                            )
+                            if not swept:
+                                direct_targets.append(pivot["price"])
+                    pdh = _v(candles1d[direct_d1i], "h")
+                    pdh_swept = any(
+                        _v(candles5[k], "h") >= pdh
+                        for k in range(day_start_index[direct_signal_index], direct_signal_index + 1)
+                    )
+                    if pdh > direct_entry and not pdh_swept:
+                        direct_targets.append(pdh)
+                    direct_target = min(
+                        (x for x in direct_targets if x > direct_entry), default=None
+                    )
+                else:
+                    for pivot in structure4h["lows"]:
+                        if pivot["confirm_index"] <= direct_h4i and pivot["price"] < direct_entry:
+                            swept = any(
+                                _v(candles4h[k], "l") <= pivot["price"]
+                                for k in range(pivot["confirm_index"] + 1, direct_h4i + 1)
+                            )
+                            if not swept:
+                                direct_targets.append(pivot["price"])
+                    pdl = _v(candles1d[direct_d1i], "l")
+                    pdl_swept = any(
+                        _v(candles5[k], "l") <= pdl
+                        for k in range(day_start_index[direct_signal_index], direct_signal_index + 1)
+                    )
+                    if pdl < direct_entry and not pdl_swept:
+                        direct_targets.append(pdl)
+                    direct_target = max(
+                        (x for x in direct_targets if x < direct_entry), default=None
+                    )
+
+                plan = (
+                    _mss_direct_plan(
+                        side, direct_entry, poi_low, poi_high, float(mss["level"]),
+                        float(atr5[direct_signal_index]), float(direct_target), min_rr,
+                    ) if direct_target is not None else None
+                )
+                if plan is None:
+                    diagnostics["mss_direct_no_target_or_rr"] += 1
+                else:
+                    direct_h1_close = _v(candles1h[direct_h1i], "c") if direct_h1i >= 0 else None
+                    direct_h4_close = _v(candles4h[direct_h4i], "c") if direct_h4i >= 0 else None
+                    direct_ema_ready = (
+                        direct_h1i >= 0 and direct_h4i >= 0
+                        and h1_ema25[direct_h1i] is not None
+                        and h1_ema50[direct_h1i] is not None
+                        and h4_ema25[direct_h4i] is not None
+                        and h4_ema50[direct_h4i] is not None
+                    )
+                    direct_ema_long = bool(
+                        direct_ema_ready and h1_ema25[direct_h1i] > h1_ema50[direct_h1i]
+                        and h4_ema25[direct_h4i] > h4_ema50[direct_h4i]
+                    )
+                    direct_ema_short = bool(
+                        direct_ema_ready and h1_ema25[direct_h1i] < h1_ema50[direct_h1i]
+                        and h4_ema25[direct_h4i] < h4_ema50[direct_h4i]
+                    )
+                    direct_ema_price_long = bool(
+                        direct_ema_ready and direct_h1_close > h1_ema25[direct_h1i]
+                        and direct_h4_close > h4_ema25[direct_h4i]
+                    )
+                    direct_ema_price_short = bool(
+                        direct_ema_ready and direct_h1_close < h1_ema25[direct_h1i]
+                        and direct_h4_close < h4_ema25[direct_h4i]
+                    )
+                    direct_rvol = _rvol(v5, v5_mean, direct_signal_index)
+                    direct_taker_ratio = _taker_buy_ratio(candles5[direct_signal_index])
+                    direct_taker_pressure = (
+                        2.0 * direct_taker_ratio - 1.0
+                        if direct_taker_ratio is not None else None
+                    )
+                    direct_recent_sweep = any(
+                        sweep_flags[k]
+                        for k in range(max(0, touch_index - 36), touch_index + 1)
+                    )
+                    direct_d1dir = daily_direction[direct_d1i]
+                    direct_m30_trend = (
+                        structure30m["snapshots"][direct_m30i]["trend"]
+                        if direct_m30i >= 0 else "NEUTRAL"
+                    )
+                    direct_m30_aligned = direct_m30_trend == expected_trend
+                    direct_w1dir = weekly_direction[direct_w1i] if direct_w1i >= 0 else 0
+                    direct_modir = monthly_direction[direct_moi] if direct_moi >= 0 else 0
+                    direct_day_open = day_open[direct_signal_index]
+                    if side == "LONG":
+                        direct_macro_aligned = (
+                            direct_d1dir > 0 and direct_entry <= direct_day_open
+                            and (direct_w1dir > 0 or direct_modir > 0)
+                        )
+                        direct_ote_low = high_range - 0.79 * (high_range - low_range)
+                        direct_ote_high = high_range - 0.618 * (high_range - low_range)
+                    else:
+                        direct_macro_aligned = (
+                            direct_d1dir < 0 and direct_entry >= direct_day_open
+                            and (direct_w1dir < 0 or direct_modir < 0)
+                        )
+                        direct_ote_low = low_range + 0.618 * (high_range - low_range)
+                        direct_ote_high = low_range + 0.79 * (high_range - low_range)
+                    direct_ote_aligned = direct_ote_low <= direct_entry <= direct_ote_high
+                    mss_direct_signals.append({
+                        "signal_index": direct_signal_index, "side": side,
+                        "entry_mode": "NEXT_5M_OPEN", "entry_reference": direct_entry,
+                        "stop": plan["stop"], "target": plan["target"],
+                        "planned_rr": plan["planned_rr"],
+                        "poi_module": zone["kind"], "poi_tf": zone["source_tf"],
+                        "poi_zone": [poi_low, poi_high], "entry_zone": None,
+                        "poi_created_index": zone["created_index"],
+                        "poi_source_start_index": zone["source_start_index"],
+                        "touch_index": touch_index, "mss_15m_index": mss["index"],
+                        "mss_15m_swing_index": mss["swing_index"],
+                        "mss_15m_level": mss["level"],
+                        "retest_confirmation": "15M_MSS_DIRECT_NO_5M_FVG",
+                        "ema25_50_aligned": direct_ema_long if side == "LONG" else direct_ema_short,
+                        "ema_stack_and_price_aligned": (
+                            direct_ema_price_long if side == "LONG" else direct_ema_price_short
+                        ),
+                        "ema_1h_aligned": bool(
+                            direct_h1i >= 0 and h1_ema25[direct_h1i] is not None
+                            and h1_ema50[direct_h1i] is not None
+                            and ((h1_ema25[direct_h1i] > h1_ema50[direct_h1i])
+                                 if side == "LONG" else
+                                 (h1_ema25[direct_h1i] < h1_ema50[direct_h1i]))
+                        ),
+                        "rvol_5m": round(direct_rvol, 4) if direct_rvol is not None else None,
+                        "taker_buy_ratio": round(direct_taker_ratio, 4) if direct_taker_ratio is not None else None,
+                        "taker_pressure": round(direct_taker_pressure, 4) if direct_taker_pressure is not None else None,
+                        "taker_buy_pressure_aligned": (
+                            direct_taker_pressure is not None and
+                            (direct_taker_pressure >= 0.10 if side == "LONG"
+                             else direct_taker_pressure <= -0.10)
+                        ),
+                        "recent_liquidity_sweep": direct_recent_sweep,
+                        "volume_aligned": direct_rvol is not None and direct_rvol >= 1.2,
+                        "volume_aligned_1_0": direct_rvol is not None and direct_rvol >= 1.0,
+                        "volume_aligned_1_5": direct_rvol is not None and direct_rvol >= 1.5,
+                        "volume_aligned_2_0": direct_rvol is not None and direct_rvol >= 2.0,
+                        "liquidity_sweep_source": next(
+                            (sweep_sources[k] for k in range(touch_index, max(-1, touch_index - 37), -1)
+                             if sweep_sources[k] is not None), None
+                        ),
+                        "volume_imbalance_confluence": bool(zone.get("volume_imbalance_confluence")),
+                        "bpr_confluence": bool(zone.get("bpr_confluence")),
+                        "utc_hour": utc_hour[direct_signal_index],
+                        "daily_path_direction": direct_d1dir,
+                        "weekly_path_direction": direct_w1dir,
+                        "monthly_path_direction": direct_modir,
+                        "daily_aligned": direct_d1dir == (1 if side == "LONG" else -1),
+                        "macro_time_price_aligned": direct_macro_aligned,
+                        "current_daily_open": direct_day_open,
+                        "current_weekly_open": week_open[direct_signal_index],
+                        "current_monthly_open": month_open[direct_signal_index],
+                        "ote_4h_range_aligned": direct_ote_aligned,
+                        "ote_4h_range_low": round(direct_ote_low, 2),
+                        "ote_4h_range_high": round(direct_ote_high, 2),
+                        "h4_dealing_range_low": round(low_range, 2),
+                        "h4_dealing_range_high": round(high_range, 2),
+                        "h4_trend": direct_h4_trend,
+                        "h1_trend": structure1h["snapshots"][direct_h1i]["trend"]
+                        if direct_h1i >= 0 else "NEUTRAL",
+                        "m30_trend": direct_m30_trend, "m30_aligned": direct_m30_aligned,
+                    })
+                    diagnostics["mss_direct_signals_created"] += 1
 
         # Find the first causal 5m FVG in the displacement direction after the 15m MSS.
         fvg = None
@@ -1418,6 +1620,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             audit["status"] = "FVG_RETEST_WINDOW_EXPIRED"
 
     diagnostics["midpoint_close_only_signals"] = midpoint_close_signals
+    diagnostics["mss_direct_signals"] = mss_direct_signals
     diagnostics["poi_journal"] = poi_journal
     diagnostics["poi_status_counts"] = {
         status: sum(1 for item in poi_journal if item["status"] == status)

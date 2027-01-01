@@ -44,8 +44,8 @@ jobs:
       - name: Run two-year 5M POI path validation
         run: |
           python trade_engine/guardeer_v21_validation.py \
-            --days 730 \
-            --max-candles 220000 \
+            --days 1825 \
+            --max-candles 530000 \
             --fee-bps 5 \
             --slippage-bps 2 \
             --output-dir reports/poi_path_audit

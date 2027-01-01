@@ -14,6 +14,7 @@ from guardeer_v21 import (
     _fvg_retest_confirmation, _mss_direct_plan,
     _first_post_touch_choch, _is_1h_reversal_allowed,
     _first_post_touch_prior_swing_break,
+    detect_lecture6_sweep_pois, add_lecture6_ob_poi_routes,
 )
 
 
@@ -596,3 +597,51 @@ def test_prior_swing_break_uses_only_previously_confirmed_unbroken_pivot():
     # If the same pivot had already been broken before POI touch, it is stale.
     bars[3] = bar(3, 100.0, 101.2, 99.9, 101.1)
     assert _first_post_touch_prior_swing_break(bars, structure, 3, "LONG", 10) is None
+
+
+def test_lecture6_idm_ifsc_sweep_poi_is_causal_and_close_back():
+    width = 60 * 60 * 1000
+    candles = [
+        bar(0, 100.0, 101.0, 99.5, 100.2, width=width),
+        bar(1, 100.1, 101.1, 98.0, 100.8, width=width),
+    ]
+    pivot = {"index": 0, "confirm_index": 0, "price": 99.0}
+    structure = {
+        "snapshots": [
+            {"trend": "NEUTRAL"},
+            {"trend": "BULLISH", "short_swing_low": pivot, "swing_low": pivot},
+        ],
+        "events": [],
+    }
+    close5 = [candles[-1]["close_t"] + k * 5 * 60 * 1000 for k in range(1, 20)]
+    zones = detect_lecture6_sweep_pois(candles, structure, "1H", close5)
+    assert any(z["poi_path"] == "IDM_SWEEP_IFSC" and z["side"] == "LONG"
+               and z["created_index"] == 1 for z in zones)
+    assert any(z["poi_path"] == "ITH_ITL_SWEEP_IFSC" for z in zones)
+    # A wick-only sweep without a close back above the level is not an IFSC POI.
+    candles[1]["c"] = 98.5
+    assert detect_lecture6_sweep_pois(candles, structure, "1H", close5) == []
+
+
+def test_lecture6_first_and_last_ob_routes_are_distinct():
+    structure = {
+        "events": [
+            {"kind": "BOS_UP", "side": "LONG", "index": 6, "level": 110.0},
+        ],
+        "short_lows": [
+            {"index": 2, "confirm_index": 3, "price": 95.0},
+            {"index": 4, "confirm_index": 5, "price": 98.0},
+        ],
+        "short_highs": [],
+    }
+    zones = [
+        {"source_tf": "1H", "side": "LONG", "kind": "AOB", "created_index": 4,
+         "full_low": 97.0, "full_high": 100.0},
+        {"source_tf": "1H", "side": "LONG", "kind": "OB", "created_index": 6,
+         "full_low": 99.0, "full_high": 102.0},
+    ]
+    routed = add_lecture6_ob_poi_routes(zones, structure, "1H")
+    assert any(z["poi_path"] == "FIRST_OB_AFTER_IDM" and z["created_index"] == 4
+               for z in routed)
+    assert any(z["poi_path"] == "LAST_OB_BEFORE_BOS" and z["created_index"] == 6
+               for z in routed)

@@ -114,6 +114,34 @@ def get_trend(htf_highs, htf_lows, high_times, low_times, ts):
     return direction, strength, (h0, h1), (l0, l1)
 
 
+def update_zone_lifecycle(active, bar, invalidated):
+    """Consume the first touch/invalidation of every known POI, independent of bias."""
+    touched_now = []
+    still_active = []
+    for z in active:
+        zid = z["id"]
+        if zid in invalidated or z.get("touched"):
+            continue
+        # A POI only becomes tradable/trackable on the first full 5m candle
+        # whose open is AFTER the HTF confirmation candle has closed.
+        if bar["t"] <= z["confirm_t"]:
+            still_active.append(z)
+            continue
+        breached = (
+            (z["kind"] == "demand" and (bar["o"] < z["low"] or bar["c"] < z["low"]))
+            or (z["kind"] == "supply" and (bar["o"] > z["high"] or bar["c"] > z["high"]))
+        )
+        if breached:
+            invalidated.add(zid)
+            continue
+        if bar["l"] <= z["high"] and bar["h"] >= z["low"]:
+            z["touched"] = True
+            touched_now.append(z)
+        else:
+            still_active.append(z)
+    return still_active, touched_now
+
+
 def _target_zone(all_zones, side, price, now, invalidated):
     """Nearest known, forward, still-unmitigated opposing POI."""
     wanted = "supply" if side == "LONG" else "demand"
@@ -227,30 +255,9 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
 
         # Update first-touch / invalidation lifecycle on EVERY 5m candle.
         # b.t must be after confirm_t: the confirmation candle itself is ambiguous.
-        touched_now = []
-        still_active = []
-        for z in active:
-            zid = z["id"]
-            if zid in invalidated or z.get("touched"):
-                continue
-            if b["t"] <= z["confirm_t"]:
-                still_active.append(z)
-                continue
-            breached = (
-                (z["kind"] == "demand" and b["c"] < z["low"])
-                or (z["kind"] == "supply" and b["c"] > z["high"])
-            )
-            if breached:
-                invalidated.add(zid)
-                if setup is not None and setup["zone_id"] == zid:
-                    setup = None
-                continue
-            if b["l"] <= z["high"] and b["h"] >= z["low"]:
-                z["touched"] = True
-                touched_now.append(z)
-            else:
-                still_active.append(z)
-        active = still_active
+        active, touched_now = update_zone_lifecycle(active, b, invalidated)
+        if setup is not None and setup["zone_id"] in invalidated:
+            setup = None
 
         # If a waiting POI closes through its distal boundary, kill the setup.
         if setup is not None:
@@ -286,6 +293,7 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
                         "mss_confirm_t": pending["mss_confirm_t"],
                         "trend_strength_pct": pending["trend_strength_pct"],
                         "mss_level": pending["mss_level"],
+                        "poi_width": pending["zone_width"],
                         "trend_high_old": pending["trend_high_old"],
                         "trend_high_new": pending["trend_high_new"],
                         "trend_low_old": pending["trend_low_old"],
@@ -362,7 +370,7 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
                     "trend_strength_pct": round(position["trend_strength_pct"], 5),
                     "mss_level": round(position["mss_level"], 2),
                     "poi_width_pct": round(
-                        (pending["zone_width"] if False else 0.0), 5
+                        position["poi_width"] / entry * 100, 5
                     ),
                     "stop_distance_pct": round(
                         abs(entry - position["stop"]) / entry * 100, 5
@@ -612,9 +620,6 @@ def run(days=1460, max_candles=430000, fee_bps=5.0, slippage_bps=2.0,
         for key, trades in trade_files.items():
             for trade in trades:
                 # Replace placeholder width with the POI width at the actual fill price.
-                trade["poi_width_pct"] = round(
-                    trade.pop("_zone_width", 0.0) / trade["entry"] * 100, 5
-                ) if "_zone_width" in trade else trade.get("poi_width_pct", 0.0)
                 writer.writerow({"variant": key, **trade})
     print(json.dumps(report, indent=2))
     return report

@@ -1283,6 +1283,24 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                         (x for x in direct_targets if x < direct_entry), default=None
                     )
 
+                if direct_target is None and direct_h1i >= 0:
+                    if side == "LONG":
+                        h1_targets = [
+                            p["price"] for p in structure1h["highs"]
+                            if p["confirm_index"] <= direct_h1i and p["price"] > direct_entry
+                            and not any(_v(candles1h[k], "h") >= p["price"]
+                                        for k in range(p["confirm_index"] + 1, direct_h1i + 1))
+                        ]
+                        direct_target = min(h1_targets, default=None)
+                    else:
+                        h1_targets = [
+                            p["price"] for p in structure1h["lows"]
+                            if p["confirm_index"] <= direct_h1i and p["price"] < direct_entry
+                            and not any(_v(candles1h[k], "l") <= p["price"]
+                                        for k in range(p["confirm_index"] + 1, direct_h1i + 1))
+                        ]
+                        direct_target = max(h1_targets, default=None)
+
                 plan = (
                     _mss_direct_plan(
                         side, direct_entry, poi_low, poi_high, float(mss["level"]),
@@ -1357,6 +1375,8 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                         "stop": plan["stop"], "target": plan["target"],
                         "planned_rr": plan["planned_rr"],
                         "poi_module": zone["kind"], "poi_tf": zone["source_tf"],
+                        "countertrend_1h_fallback": direct_countertrend_1h,
+                        "analysis_range_tf": zone.get("analysis_range_tf", "4H"),
                         "poi_zone": [poi_low, poi_high], "entry_zone": None,
                         "poi_created_index": zone["created_index"],
                         "poi_source_start_index": zone["source_start_index"],
@@ -1599,6 +1619,8 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                 "entry_reference": entry_mid, "stop": stop, "target": float(target),
                 "planned_rr": round(planned_rr, 4),
                 "poi_module": zone["kind"], "poi_tf": zone["source_tf"],
+                "countertrend_1h_fallback": bool(zone.get("countertrend_1h")),
+                "analysis_range_tf": zone.get("analysis_range_tf", "4H"),
                 "poi_zone": [poi_low, poi_high], "entry_zone": list(entry_zone),
                 "poi_created_index": zone["created_index"],
                 "poi_source_start_index": zone["source_start_index"],

@@ -16,7 +16,7 @@ from pathlib import Path
 from market_data import fetch_history
 from smc_engine import (
     aggregate_intraday, map_structure, detect_fvgs, detect_order_blocks,
-    build_bias_context, atr_series, ema_series, _prepare_nearest_liquidity_targets,
+    build_bias_context, atr_series, _prepare_nearest_liquidity_targets,
     _nearest_liquidity_target, _nearest_parent_liquidity_target, _simulate,
 )
 
@@ -29,6 +29,20 @@ RETEST_WAIT_BARS = 72  # 6h
 
 def _v(bar, key):
     return float(bar[key])
+
+
+def ema_series(values, period):
+    """Causal EMA with an SMA seed using completed values only."""
+    out = [None] * len(values)
+    if len(values) < period:
+        return out
+    alpha = 2.0 / (period + 1.0)
+    current = sum(values[:period]) / period
+    out[period - 1] = current
+    for i in range(period, len(values)):
+        current = alpha * values[i] + (1.0 - alpha) * current
+        out[i] = current
+    return out
 
 
 def actual_rr(side, entry, stop, target):

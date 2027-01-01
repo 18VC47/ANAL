@@ -10,6 +10,9 @@ from pathlib import Path
 
 from research_market_data import fetch_history
 from guardeer_v21 import generate_signals, build_walk_forward_report
+from poi_visual_reports import (
+    summarise_poi_journal, write_poi_lifecycle_csv, write_trade_charts_html,
+)
 
 
 def iso(ms: int) -> str:
@@ -29,9 +32,12 @@ def main() -> None:
     if len(candles) < 5000:
         raise RuntimeError(f"Only {len(candles)} completed 5m candles retrieved")
     signals, diagnostics = generate_signals(candles)
+    poi_journal = diagnostics.pop("poi_journal", [])
+    diagnostics.pop("poi_status_counts", None)
     report = build_walk_forward_report(
         candles, signals, fee_bps=args.fee_bps, slippage_bps=args.slippage_bps
     )
+    report["poi_lifecycle"] = summarise_poi_journal(poi_journal)
     report["start_utc"] = iso(candles[0]["t"])
     report["end_utc"] = iso(candles[-1]["close_t"])
     report["diagnostics"] = diagnostics
@@ -48,6 +54,9 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     report_path = out / "guardeer_v2_1_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    poi_path = write_poi_lifecycle_csv(
+        poi_journal, out / "guardeer_v2_1_poi_lifecycle.csv"
+    )
 
     signal_path = out / "guardeer_v2_1_signals.csv"
     signal_fields = [
@@ -96,10 +105,21 @@ def main() -> None:
                 }
                 writer.writerow(row)
 
+    base_test_trades = (
+        report.get("strategies", {}).get("SMC_BASE", {})
+        .get("segments", {}).get("test", {}).get("trade_records", [])
+    )
+    chart_path = write_trade_charts_html(
+        candles, base_test_trades, out / "guardeer_v2_1_poi_trade_charts.html"
+    )
+
     print("GUARDEER_V2_1_SUMMARY=" + json.dumps({
         "report": str(report_path),
         "signals_csv": str(signal_path),
+        "poi_lifecycle_csv": str(poi_path),
         "test_trades_csv": str(trades_path),
+        "trade_charts_html": str(chart_path),
+        "poi_lifecycle": report["poi_lifecycle"],
         "candles": len(candles),
         "diagnostics": diagnostics,
         "test": {

@@ -11,7 +11,7 @@ from guardeer_v21 import (
     _poi_retest_geometry, _map_completed, _rvol, _select_filter_variant_on_train,
     idm_fvg_windows, _taker_buy_ratio, _poi_post_touch_metrics,
     _out_of_sample_edge_gate, _full_block_mitigation_hit,
-    _fvg_retest_confirmation,
+    _fvg_retest_confirmation, _mss_direct_plan,
 )
 
 
@@ -505,3 +505,27 @@ def test_fvg_retest_midpoint_close_ablation_is_separate_from_body_confirmation()
 
     short_bullish_body = bar(3, 97, 100, 96, 99.5)
     assert _fvg_retest_confirmation(short_bullish_body, "SHORT", 99.0) == (False, False)
+
+
+
+def test_mss_direct_entry_plan_uses_poi_invalidation_and_minimum_rr():
+    long = _mss_direct_plan(
+        "LONG", reference_entry=100, poi_low=95, poi_high=98,
+        mss_level=101, atr=2, target=110, min_rr=1.5,
+    )
+    assert long is not None
+    assert long["stop"] == 94.8
+    assert long["target"] == 110
+    assert long["planned_rr"] > 1.5
+
+    short = _mss_direct_plan(
+        "SHORT", reference_entry=100, poi_low=102, poi_high=105,
+        mss_level=99, atr=2, target=90, min_rr=1.5,
+    )
+    assert short is not None
+    assert short["stop"] == 105.2
+    assert short["planned_rr"] > 1.5
+
+    assert _mss_direct_plan(
+        "LONG", 100, 95, 98, 101, 2, 103, min_rr=1.5
+    ) is None

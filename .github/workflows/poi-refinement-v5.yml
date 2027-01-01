@@ -1,0 +1,59 @@
+name: ChartLab POI Refinement V5
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - research/poi-refinement-v5
+    paths:
+      - 'trade_engine/poi_refinement_v5.py'
+      - 'trade_engine/smc_engine.py'
+      - 'trade_engine/market_data.py'
+      - 'trade_engine/config.py'
+      - 'tests/test_poi_refinement_v5.py'
+      - '.github/workflows/poi-refinement-v5.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chartlab-poi-refinement-v5
+  cancel-in-progress: false
+
+jobs:
+  test-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout isolated V5 research branch
+        uses: actions/checkout@v4
+        with:
+          ref: \${{ github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python -m pip install --upgrade pytest
+      - name: Run V5 causality and RR tests
+        run: python -m pytest -q tests/test_poi_refinement_v5.py
+      - name: Run four-year BTCUSDT 5m V5 experiments
+        run: |
+          cd trade_engine
+          python poi_refinement_v5.py \
+            --days 1460 \
+            --max-candles 430000 \
+            --source archive \
+            --fee-bps 5 \
+            --slippage-bps 2 \
+            --output-dir ../reports/poi_refinement_v5
+      - name: Upload V5 strategy report and trade audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chartlab-poi-refinement-v5
+          path: |
+            reports/poi_refinement_v5/poi_refinement_v5_report.json
+            reports/poi_refinement_v5/poi_refinement_v5_all_trades.csv
+          if-no-files-found: warn
+          retention-days: 30

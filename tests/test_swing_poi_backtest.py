@@ -49,7 +49,7 @@ def test_confirmed_swing_that_is_retested_before_confirmation_is_excluded():
         _bar(600_000, 12, 20, 11, 18),
         _bar(900_000, 12, 16, 10, 11),
         # Trades back into the pivot's wick-to-body supply band before confirmation.
-        _bar(1_200_000, 10, 15, 9, 10),
+        _bar(1_200_000, 10, 19, 9, 10),
     ]
     pivots = confirmed_pivots(bars, 2, 2, "5M")
     assert not any(p["kind"] == "supply" and p["pivot_t"] == 600_000 for p in pivots)

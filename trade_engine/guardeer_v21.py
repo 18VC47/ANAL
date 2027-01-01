@@ -698,6 +698,19 @@ def detect_bprs(fvgs: list[dict]) -> list[dict]:
     return out
 
 
+def _fvg_retest_confirmation(candle: dict, side: str, midpoint: float) -> tuple[bool, bool]:
+    """Return (midpoint_reclaimed, directional_body_confirmed) for first FVG retest."""
+    close = _v(candle, "c")
+    open_price = _v(candle, "o")
+    if side == "LONG":
+        midpoint_reclaimed = close > float(midpoint)
+        directional_body = close > open_price
+    else:
+        midpoint_reclaimed = close < float(midpoint)
+        directional_body = close < open_price
+    return midpoint_reclaimed, midpoint_reclaimed and directional_body
+
+
 def _full_block_mitigation_hit(candle: dict, zone: dict) -> bool:
     """A wick through the far edge consumes the entire OB/AOB block."""
     if zone["side"] == "LONG":
@@ -873,6 +886,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
     zones.sort(key=lambda z: z["first_5m_index"])
 
     signals = []
+    midpoint_close_signals = []
     diagnostics = defaultdict(int)
     seen_zone_keys = set()
     poi_journal = []
@@ -1158,15 +1172,19 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             if not touched:
                 continue
             diagnostics["fvg_first_retest_touch"] += 1
-            rejection = (
-                close > entry_mid and close > _v(bar, "o")
-                if side == "LONG" else close < entry_mid and close < _v(bar, "o")
+            midpoint_reclaimed, strict_rejection = _fvg_retest_confirmation(
+                bar, side, entry_mid
             )
-            if not rejection:
-                diagnostics["fvg_first_retest_no_rejection"] += 1
-                audit["status"] = "FVG_FIRST_RETEST_NO_REJECTION"
+            if not midpoint_reclaimed:
+                diagnostics["fvg_first_retest_no_midpoint_reclaim"] += 1
+                audit["status"] = "FVG_FIRST_RETEST_NO_MIDPOINT_RECLAIM"
                 audit["fvg_first_retest_index"] = i
+                audit["fvg_first_retest_open"] = round(_v(bar, "o"), 2)
+                audit["fvg_first_retest_close"] = round(close, 2)
+                audit["fvg_midpoint"] = round(entry_mid, 2)
                 break
+            if not strict_rejection:
+                diagnostics["fvg_first_retest_midpoint_only"] += 1
             if atr5[i] is None or atr5[i] <= 0:
                 diagnostics["fvg_retest_missing_atr"] += 1
                 audit["status"] = "FVG_RETEST_MISSING_ATR"
@@ -1288,7 +1306,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 ote_low = low_range + 0.618 * (high_range - low_range)
                 ote_high = low_range + 0.79 * (high_range - low_range)
             ote_aligned = ote_low <= current_close <= ote_high
-            signals.append({
+            candidate_signal = {
                 "signal_index": i, "side": side, "entry_mode": "NEXT_5M_OPEN",
                 "entry_reference": entry_mid, "stop": stop, "target": float(target),
                 "planned_rr": round(planned_rr, 4),
@@ -1343,11 +1361,25 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 "h1_trend": structure1h["snapshots"][h1i]["trend"] if h1i >= 0 else "NEUTRAL",
                 "m30_trend": m30_trend,
                 "m30_aligned": m30_aligned,
+            }
+            midpoint_close_signals.append({
+                **candidate_signal, "retest_confirmation": "MIDPOINT_CLOSE_ONLY"
             })
-            diagnostics["signals"] += 1
-            signal_added = True
-            audit["status"] = "TRADE_SIGNAL_CREATED"
+            if strict_rejection:
+                signals.append({
+                    **candidate_signal,
+                    "retest_confirmation": "MIDPOINT_CLOSE_AND_DIRECTIONAL_BODY",
+                })
+                diagnostics["signals"] += 1
+                signal_added = True
+                audit["status"] = "TRADE_SIGNAL_CREATED"
+            else:
+                audit["status"] = "FVG_FIRST_RETEST_MIDPOINT_ONLY_CANDIDATE"
             audit["fvg_first_retest_index"] = i
+            audit["fvg_first_retest_open"] = round(_v(bar, "o"), 2)
+            audit["fvg_first_retest_close"] = round(close, 2)
+            audit["fvg_midpoint"] = round(entry_mid, 2)
+            audit["fvg_directional_body_confirmed"] = strict_rejection
             audit["planned_rr"] = round(planned_rr, 4)
             audit["entry_zone"] = [round(entry_zone[0], 2), round(entry_zone[1], 2)]
             audit["stop"] = round(float(stop), 2)
@@ -1356,6 +1388,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
         if not signal_added and audit["status"] == "POI_TOUCH_CONTEXT_CONFIRMED":
             audit["status"] = "FVG_RETEST_WINDOW_EXPIRED"
 
+    diagnostics["midpoint_close_only_signals"] = midpoint_close_signals
     diagnostics["poi_journal"] = poi_journal
     diagnostics["poi_status_counts"] = {
         status: sum(1 for item in poi_journal if item["status"] == status)

@@ -698,6 +698,108 @@ def detect_bprs(fvgs: list[dict]) -> list[dict]:
     return out
 
 
+def _mss_direct_plan(side: str, reference_entry: float, poi_low: float,
+                      poi_high: float, mss_level: float, atr: float,
+                      target: float, min_rr: float = 1.5) -> dict | None:
+    """Build a no-FVG-retest plan after a confirmed 15M MSS."""
+    buffer = 0.10 * float(atr)
+    if side == "LONG":
+        stop = min(float(poi_low), float(mss_level)) - buffer
+        risk = float(reference_entry) - stop
+        reward = float(target) - float(reference_entry)
+    elif side == "SHORT":
+        stop = max(float(poi_high), float(mss_level)) + buffer
+        risk = stop - float(reference_entry)
+        reward = float(reference_entry) - float(target)
+    else:
+        return None
+    if risk <= 0 or reward <= 0:
+        return None
+    rr = reward / risk
+    if rr < float(min_rr):
+        return None
+    return {
+        "stop": round(stop, 8),
+        "target": round(float(target), 8),
+        "risk": round(risk, 8),
+        "reward": round(reward, 8),
+        "planned_rr": round(rr, 4),
+    }
+
+
+def _fvg_retest_confirmation(candle: dict, side: str, midpoint: float) -> tuple[bool, bool]:
+    """Return (midpoint_reclaimed, directional_body_confirmed) for first FVG retest."""
+    close = _v(candle, "c")
+    open_price = _v(candle, "o")
+    if side == "LONG":
+        midpoint_reclaimed = close > float(midpoint)
+        directional_body = close > open_price
+    else:
+        midpoint_reclaimed = close < float(midpoint)
+        directional_body = close < open_price
+    return midpoint_reclaimed, midpoint_reclaimed and directional_body
+
+
+def _full_block_mitigation_hit(candle: dict, zone: dict) -> bool:
+    """A wick through the far edge consumes the entire OB/AOB block."""
+    if zone["side"] == "LONG":
+        return _v(candle, "l") <= float(zone["full_low"])
+    return _v(candle, "h") >= float(zone["full_high"])
+
+
+def _poi_post_touch_metrics(candles: list[dict], zone: dict, touch_index: int,
+                             effective_low: float, effective_high: float,
+                             horizon_bars: int = 288) -> dict:
+    """Measure the first-touch response using only bars after the touch candle.
+
+    OHLC cannot reveal intrabar sequencing, so the touch candle is excluded from
+    MFE/MAE and reaction measurements. The 24h horizon is capped by available data.
+    """
+    side = zone["side"]
+    full_low = float(zone["full_low"])
+    full_high = float(zone["full_high"])
+    start = touch_index + 1
+    stop = min(len(candles), start + max(0, int(horizon_bars)))
+    future = candles[start:stop]
+    touch_close = _v(candles[touch_index], "c")
+    width = max(effective_high - effective_low, 1e-12)
+    if side == "LONG":
+        favourable = max(((_v(x, "h") - touch_close) / touch_close * 100.0
+                          for x in future), default=0.0)
+        adverse = max(((touch_close - _v(x, "l")) / touch_close * 100.0
+                       for x in future), default=0.0)
+        full_fill = next((i for i in range(start, stop)
+                          if _v(candles[i], "l") <= full_low), None)
+        invalidation = next((i for i in range(start, stop)
+                             if _v(candles[i], "c") < full_low), None)
+        reaction = next((i for i in range(start, min(stop, touch_index + 1 + 144))
+                         if _v(candles[i], "c") > effective_high), None)
+        depth = (effective_high - max(effective_low, _v(candles[touch_index], "l"))) / width
+    else:
+        favourable = max(((touch_close - _v(x, "l")) / touch_close * 100.0
+                          for x in future), default=0.0)
+        adverse = max(((_v(x, "h") - touch_close) / touch_close * 100.0
+                       for x in future), default=0.0)
+        full_fill = next((i for i in range(start, stop)
+                          if _v(candles[i], "h") >= full_high), None)
+        invalidation = next((i for i in range(start, stop)
+                             if _v(candles[i], "c") > full_high), None)
+        reaction = next((i for i in range(start, min(stop, touch_index + 1 + 144))
+                         if _v(candles[i], "c") < effective_low), None)
+        depth = (min(effective_high, _v(candles[touch_index], "h")) - effective_low) / width
+    return {
+        "touch_depth_pct": round(min(1.0, max(0.0, depth)) * 100.0, 2),
+        "post_touch_bars_observed": len(future),
+        "post_touch_24h_max_favourable_pct": round(max(0.0, favourable), 4),
+        "post_touch_24h_max_adverse_pct": round(max(0.0, adverse), 4),
+        "first_reaction_within_12h_index": reaction,
+        "full_mitigation_index": full_fill,
+        "close_invalidation_index": invalidation,
+        "fully_mitigated_within_24h": full_fill is not None,
+        "close_invalidated_within_24h": invalidation is not None,
+    }
+
+
 def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[dict], dict]:
     """Generate causal 4H/1H POI -> 15m MSS -> 5m FVG-retest signals; sweep is an ablation, not a global prerequisite."""
     if len(candles5) < 300:
@@ -813,17 +915,45 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
     zones.sort(key=lambda z: z["first_5m_index"])
 
     signals = []
+    midpoint_close_signals = []
+    mss_direct_signals = []
     diagnostics = defaultdict(int)
     seen_zone_keys = set()
+    poi_journal = []
     max_poi_wait = 12 * 24 * 12  # 12 days of 5-minute candles
     for zone in zones:
         side = zone["side"]
-        source_bars = candles4h if zone["source_tf"] == "4H" else candles1h
-        zidx = int(zone["source_bar_index"])
-        z_close = float(zone["high"] if side == "LONG" else zone["low"])
+        zone_key = (
+            zone["source_tf"], zone["kind"], side, int(zone["created_index"]),
+            round(float(zone["full_low"]), 2), round(float(zone["full_high"]), 2),
+        )
+        if zone_key in seen_zone_keys:
+            diagnostics["duplicate_poi_zones_skipped"] += 1
+            continue
+        seen_zone_keys.add(zone_key)
+        zone_id = "|".join(map(str, zone_key))
+        audit = {
+            "poi_id": zone_id, "source_tf": zone["source_tf"], "kind": zone["kind"],
+            "side": side, "created_index": int(zone["created_index"]),
+            "source_start_index": int(zone["source_start_index"]),
+            "available_close_t": int(zone["available_close_t"]),
+            "first_5m_index": int(zone["first_5m_index"]),
+            "zone_low": round(float(zone["low"]), 2),
+            "zone_high": round(float(zone["high"]), 2),
+            "full_low": round(float(zone["full_low"]), 2),
+            "full_high": round(float(zone["full_high"]), 2),
+            "fvg_confluence": bool(zone.get("fvg_confluence")),
+            "bpr_confluence": bool(zone.get("bpr_confluence")),
+            "volume_imbalance_confluence": bool(zone.get("volume_imbalance_confluence")),
+            "status": "PENDING", "touch_window_complete": False,
+        }
+        poi_journal.append(audit)
         start = int(zone["first_5m_index"])
         end = min(len(candles5) - 100, start + max_poi_wait)
         if end <= start:
+            audit["touch_window_complete"] = False
+            audit["status"] = "INSUFFICIENT_FORWARD_DATA"
+            diagnostics["zones_considered"] += 1
             continue
         diagnostics["zones_considered"] += 1
         touch_index = None
@@ -845,16 +975,83 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             lo, hi, mean_threshold = _poi_retest_geometry(zone, first_fill, i)
             use_mean_threshold = mean_threshold is not None
             close = _v(bar, "c")
+            # The full block's far edge can be wicked through before the
+            # active OB/AOB retest geometry is accepted. Such a zone is spent,
+            # even when it closes back inside the original block.
+            if _full_block_mitigation_hit(bar, zone):
+                if use_mean_threshold:
+                    threshold = float(mean_threshold)
+                    touched = _v(bar, "l") <= threshold <= _v(bar, "h")
+                else:
+                    touched = _v(bar, "l") <= hi and _v(bar, "h") >= lo
+                audit.update({
+                    "full_mitigation_index": i,
+                    "full_mitigation_time": int(bar["t"]),
+                    "close_invalidated_at_full_mitigation": (
+                        close < float(zone["full_low"]) if side == "LONG"
+                        else close > float(zone["full_high"])
+                    ),
+                })
+                if touched:
+                    audit.update({
+                        "status": "FULLY_MITIGATED_AT_FIRST_TOUCH",
+                        "touch_window_complete": True,
+                        "first_touch_index": i,
+                        "first_touch_time": int(bar["t"]),
+                        "first_touch_open": round(_v(bar, "o"), 2),
+                        "first_touch_high": round(_v(bar, "h"), 2),
+                        "first_touch_low": round(_v(bar, "l"), 2),
+                        "first_touch_close": round(close, 2),
+                        "bars_to_first_touch": i - start,
+                        "touch_rule": "FULL_BLOCK_FAR_EDGE",
+                        "effective_low": round(lo, 2),
+                        "effective_high": round(hi, 2),
+                        **_poi_post_touch_metrics(candles5, zone, i, lo, hi),
+                        "full_mitigation_index": i,
+                        "fully_mitigated_within_24h": True,
+                        "full_mitigation_at_first_touch": True,
+                    })
+                    diagnostics["poi_first_touches"] += 1
+                    diagnostics["poi_fully_mitigated_at_first_touch"] += 1
+                else:
+                    audit["status"] = "FULLY_MITIGATED_BEFORE_FIRST_TOUCH"
+                    diagnostics["poi_fully_mitigated_before_touch"] += 1
+                break
             invalid = close < lo if side == "LONG" else close > hi
             if invalid:
+                audit.update({
+                    "status": "INVALIDATED_BEFORE_FIRST_TOUCH",
+                    "touch_window_complete": True,
+                    "invalidated_index": i, "invalidated_close": round(close, 2),
+                })
                 break
             if use_mean_threshold:
                 threshold = float(mean_threshold)
                 touched = _v(bar, "l") <= threshold <= _v(bar, "h")
                 # Main threshold is the 50% level of the complete grouped block.
-                if side == "LONG" and close < threshold:
-                    break
-                if side == "SHORT" and close > threshold:
+                if (side == "LONG" and close < threshold) or (
+                    side == "SHORT" and close > threshold
+                ):
+                    audit["status"] = (
+                        "FIRST_TOUCH_CLOSED_THROUGH_MEAN"
+                        if touched else "MEAN_THRESHOLD_CROSSED_WITHOUT_BAR_INTERSECTION"
+                    )
+                    if touched:
+                        audit.update({
+                            "touch_window_complete": True,
+                            "first_touch_index": i,
+                            "first_touch_time": int(bar["t"]),
+                            "first_touch_open": round(_v(bar, "o"), 2),
+                            "first_touch_high": round(_v(bar, "h"), 2),
+                            "first_touch_low": round(_v(bar, "l"), 2),
+                            "first_touch_close": round(close, 2),
+                            "bars_to_first_touch": i - start,
+                            "touch_rule": "50_PERCENT_MEAN_FAILED_CLOSE",
+                            "effective_low": round(lo, 2),
+                            "effective_high": round(hi, 2),
+                            **_poi_post_touch_metrics(candles5, zone, i, lo, hi),
+                        })
+                        diagnostics["poi_first_touches"] += 1
                     break
             else:
                 touched = _v(bar, "l") <= hi and _v(bar, "h") >= lo
@@ -862,24 +1059,46 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 continue
             # The first geometric touch consumes this POI. Context failure must not
             # allow a later retest to be cherry-picked as a fresh setup.
+            audit.update({
+                "status": "FIRST_TOUCH_OBSERVED",
+                "touch_window_complete": True,
+                "first_touch_index": i,
+                "first_touch_time": int(bar["t"]),
+                "first_touch_open": round(_v(bar, "o"), 2),
+                "first_touch_high": round(_v(bar, "h"), 2),
+                "first_touch_low": round(_v(bar, "l"), 2),
+                "first_touch_close": round(close, 2),
+                "bars_to_first_touch": i - start,
+                "touch_rule": "50_PERCENT_MEAN" if use_mean_threshold else "ZONE_OVERLAP",
+                "effective_low": round(lo, 2), "effective_high": round(hi, 2),
+                **_poi_post_touch_metrics(candles5, zone, i, lo, hi),
+            })
             if h4i < 0 or h1i < 0:
+                audit["status"] = "TOUCHED_WITHOUT_COMPLETED_HTF_CONTEXT"
                 break
             h4ctx = structure4h["snapshots"][h4i]
             if h4ctx["trend"] != ("BULLISH" if side == "LONG" else "BEARISH"):
                 diagnostics["first_touch_wrong_4h_bias"] += 1
+                audit["status"] = "TOUCHED_WRONG_4H_BIAS"
+                audit["four_hour_trend_at_touch"] = h4ctx["trend"]
                 break
             # Four pillars: fractal/4H structure, bias, liquidity, relevant POI.
             low_range, high_range = _active_dealing_range(structure4h, h4i)
             if low_range is None or high_range is None:
+                audit["status"] = "TOUCHED_WITHOUT_ACTIVE_4H_RANGE"
                 break
             midpoint = (low_range + high_range) / 2
             if zone["source_tf"] == "1H":
                 poi_midpoint = (float(zone["full_low"]) + float(zone["full_high"])) / 2
                 if not low_range <= poi_midpoint <= high_range:
                     diagnostics["one_hour_poi_outside_4h_range"] += 1
+                    audit["status"] = "TOUCHED_1H_POI_OUTSIDE_4H_RANGE"
                     break
             in_pd = close <= midpoint if side == "LONG" else close >= midpoint
             if not in_pd:
+                audit["status"] = "TOUCHED_OUTSIDE_PREMIUM_DISCOUNT_SIDE"
+                audit["four_hour_dealing_range_low"] = round(low_range, 2)
+                audit["four_hour_dealing_range_high"] = round(high_range, 2)
                 break
             # The relevant liquidity raid must occur at or shortly before the POI tap.
             sweep_flags = long_sweep_flags if side == "LONG" else short_sweep_flags
@@ -892,10 +1111,23 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             if not recent_sweep_at_touch:
                 diagnostics["poi_touch_without_recent_sweep"] += 1
             touch_index = i
+            audit["status"] = "POI_TOUCH_CONTEXT_CONFIRMED"
+            audit["four_hour_trend_at_touch"] = h4ctx["trend"]
+            audit["four_hour_dealing_range_low"] = round(low_range, 2)
+            audit["four_hour_dealing_range_high"] = round(high_range, 2)
+            audit["premium_discount_aligned"] = True
+            audit["liquidity_sweep_seen_at_touch"] = recent_sweep_at_touch
             zone = {**zone, "effective_low": lo, "effective_high": hi}
             diagnostics["poi_first_touches"] += 1
             break
         if touch_index is None:
+            if audit["status"] == "PENDING":
+                audit["status"] = (
+                    "UNTOUCHED_EXPIRED" if end >= start + max_poi_wait
+                    else "UNTOUCHED_AT_DATA_END"
+                )
+                audit["touch_window_complete"] = end >= start + max_poi_wait
+                audit["bars_observed_for_touch"] = max(0, end - start)
             continue
 
         touch15 = bisect_right(
@@ -906,6 +1138,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
         mss = _first_post_touch_mss(candles15, structure15, touch15, side)
         if mss is None:
             diagnostics["no_15m_mss"] += 1
+            audit["status"] = "TOUCHED_NO_15M_MSS"
             continue
         effective_low = float(zone.get("effective_low", zone["low"]))
         effective_high = float(zone.get("effective_high", zone["high"]))
@@ -918,11 +1151,217 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
         )
         if invalid_before_mss:
             diagnostics["poi_invalidated_before_mss"] += 1
+            audit["status"] = "TOUCHED_INVALIDATED_BEFORE_MSS"
             continue
         mss5_index = bisect_right(close5_times, mss15_close_t)
         if mss5_index >= len(candles5) - 50:
+            audit["status"] = "MSS_TOO_CLOSE_TO_DATA_END"
             continue
+        audit["mss_15m_index"] = int(mss["index"])
+        audit["mss_15m_swing_index"] = int(mss["swing_index"])
+        audit["mss_15m_level"] = round(float(mss["level"]), 2)
         diagnostics["mss_confirmed"] += 1
+
+        # Separate simple-entry ablation: a completed 15m MSS is sufficient;
+        # execution is the next 5m open without waiting for a 5m FVG retest.
+        direct_signal_index = mss5_index - 1
+        if direct_signal_index >= 0 and atr5[direct_signal_index] is not None:
+            direct_h4i = h4_to_5[direct_signal_index]
+            direct_d1i = d1_to_5[direct_signal_index]
+            direct_h1i = h1_to_5[direct_signal_index]
+            direct_m30i = m30_to_5[direct_signal_index]
+            direct_w1i = w1_to_5[direct_signal_index]
+            direct_moi = mo_to_5[direct_signal_index]
+            direct_h4_trend = (
+                structure4h["snapshots"][direct_h4i]["trend"]
+                if direct_h4i >= 0 else "NEUTRAL"
+            )
+            expected_trend = "BULLISH" if side == "LONG" else "BEARISH"
+            if direct_h4_trend != expected_trend:
+                diagnostics["mss_direct_wrong_4h_bias"] += 1
+            elif direct_d1i < 0:
+                diagnostics["mss_direct_missing_daily_context"] += 1
+            else:
+                poi_low = (
+                    float(zone["effective_low"]) if zone.get("effective_low") is not None
+                    else float(zone["low"])
+                )
+                poi_high = (
+                    float(zone["effective_high"]) if zone.get("effective_high") is not None
+                    else float(zone["high"])
+                )
+                direct_entry = _v(candles5[direct_signal_index], "c")
+                direct_targets = []
+                if side == "LONG":
+                    for pivot in structure4h["highs"]:
+                        if pivot["confirm_index"] <= direct_h4i and pivot["price"] > direct_entry:
+                            swept = any(
+                                _v(candles4h[k], "h") >= pivot["price"]
+                                for k in range(pivot["confirm_index"] + 1, direct_h4i + 1)
+                            )
+                            if not swept:
+                                direct_targets.append(pivot["price"])
+                    pdh = _v(candles1d[direct_d1i], "h")
+                    pdh_swept = any(
+                        _v(candles5[k], "h") >= pdh
+                        for k in range(day_start_index[direct_signal_index], direct_signal_index + 1)
+                    )
+                    if pdh > direct_entry and not pdh_swept:
+                        direct_targets.append(pdh)
+                    direct_target = min(
+                        (x for x in direct_targets if x > direct_entry), default=None
+                    )
+                else:
+                    for pivot in structure4h["lows"]:
+                        if pivot["confirm_index"] <= direct_h4i and pivot["price"] < direct_entry:
+                            swept = any(
+                                _v(candles4h[k], "l") <= pivot["price"]
+                                for k in range(pivot["confirm_index"] + 1, direct_h4i + 1)
+                            )
+                            if not swept:
+                                direct_targets.append(pivot["price"])
+                    pdl = _v(candles1d[direct_d1i], "l")
+                    pdl_swept = any(
+                        _v(candles5[k], "l") <= pdl
+                        for k in range(day_start_index[direct_signal_index], direct_signal_index + 1)
+                    )
+                    if pdl < direct_entry and not pdl_swept:
+                        direct_targets.append(pdl)
+                    direct_target = max(
+                        (x for x in direct_targets if x < direct_entry), default=None
+                    )
+
+                plan = (
+                    _mss_direct_plan(
+                        side, direct_entry, poi_low, poi_high, float(mss["level"]),
+                        float(atr5[direct_signal_index]), float(direct_target), min_rr,
+                    ) if direct_target is not None else None
+                )
+                if plan is None:
+                    diagnostics["mss_direct_no_target_or_rr"] += 1
+                else:
+                    direct_h1_close = _v(candles1h[direct_h1i], "c") if direct_h1i >= 0 else None
+                    direct_h4_close = _v(candles4h[direct_h4i], "c") if direct_h4i >= 0 else None
+                    direct_ema_ready = (
+                        direct_h1i >= 0 and direct_h4i >= 0
+                        and h1_ema25[direct_h1i] is not None
+                        and h1_ema50[direct_h1i] is not None
+                        and h4_ema25[direct_h4i] is not None
+                        and h4_ema50[direct_h4i] is not None
+                    )
+                    direct_ema_long = bool(
+                        direct_ema_ready and h1_ema25[direct_h1i] > h1_ema50[direct_h1i]
+                        and h4_ema25[direct_h4i] > h4_ema50[direct_h4i]
+                    )
+                    direct_ema_short = bool(
+                        direct_ema_ready and h1_ema25[direct_h1i] < h1_ema50[direct_h1i]
+                        and h4_ema25[direct_h4i] < h4_ema50[direct_h4i]
+                    )
+                    direct_ema_price_long = bool(
+                        direct_ema_ready and direct_h1_close > h1_ema25[direct_h1i]
+                        and direct_h4_close > h4_ema25[direct_h4i]
+                    )
+                    direct_ema_price_short = bool(
+                        direct_ema_ready and direct_h1_close < h1_ema25[direct_h1i]
+                        and direct_h4_close < h4_ema25[direct_h4i]
+                    )
+                    direct_rvol = _rvol(v5, v5_mean, direct_signal_index)
+                    direct_taker_ratio = _taker_buy_ratio(candles5[direct_signal_index])
+                    direct_taker_pressure = (
+                        2.0 * direct_taker_ratio - 1.0
+                        if direct_taker_ratio is not None else None
+                    )
+                    direct_recent_sweep = any(
+                        sweep_flags[k]
+                        for k in range(max(0, touch_index - 36), touch_index + 1)
+                    )
+                    direct_d1dir = daily_direction[direct_d1i]
+                    direct_m30_trend = (
+                        structure30m["snapshots"][direct_m30i]["trend"]
+                        if direct_m30i >= 0 else "NEUTRAL"
+                    )
+                    direct_m30_aligned = direct_m30_trend == expected_trend
+                    direct_w1dir = weekly_direction[direct_w1i] if direct_w1i >= 0 else 0
+                    direct_modir = monthly_direction[direct_moi] if direct_moi >= 0 else 0
+                    direct_day_open = day_open[direct_signal_index]
+                    if side == "LONG":
+                        direct_macro_aligned = (
+                            direct_d1dir > 0 and direct_entry <= direct_day_open
+                            and (direct_w1dir > 0 or direct_modir > 0)
+                        )
+                        direct_ote_low = high_range - 0.79 * (high_range - low_range)
+                        direct_ote_high = high_range - 0.618 * (high_range - low_range)
+                    else:
+                        direct_macro_aligned = (
+                            direct_d1dir < 0 and direct_entry >= direct_day_open
+                            and (direct_w1dir < 0 or direct_modir < 0)
+                        )
+                        direct_ote_low = low_range + 0.618 * (high_range - low_range)
+                        direct_ote_high = low_range + 0.79 * (high_range - low_range)
+                    direct_ote_aligned = direct_ote_low <= direct_entry <= direct_ote_high
+                    mss_direct_signals.append({
+                        "signal_index": direct_signal_index, "side": side,
+                        "entry_mode": "NEXT_5M_OPEN", "entry_reference": direct_entry,
+                        "stop": plan["stop"], "target": plan["target"],
+                        "planned_rr": plan["planned_rr"],
+                        "poi_module": zone["kind"], "poi_tf": zone["source_tf"],
+                        "poi_zone": [poi_low, poi_high], "entry_zone": None,
+                        "poi_created_index": zone["created_index"],
+                        "poi_source_start_index": zone["source_start_index"],
+                        "touch_index": touch_index, "mss_15m_index": mss["index"],
+                        "mss_15m_swing_index": mss["swing_index"],
+                        "mss_15m_level": mss["level"],
+                        "retest_confirmation": "15M_MSS_DIRECT_NO_5M_FVG",
+                        "ema25_50_aligned": direct_ema_long if side == "LONG" else direct_ema_short,
+                        "ema_stack_and_price_aligned": (
+                            direct_ema_price_long if side == "LONG" else direct_ema_price_short
+                        ),
+                        "ema_1h_aligned": bool(
+                            direct_h1i >= 0 and h1_ema25[direct_h1i] is not None
+                            and h1_ema50[direct_h1i] is not None
+                            and ((h1_ema25[direct_h1i] > h1_ema50[direct_h1i])
+                                 if side == "LONG" else
+                                 (h1_ema25[direct_h1i] < h1_ema50[direct_h1i]))
+                        ),
+                        "rvol_5m": round(direct_rvol, 4) if direct_rvol is not None else None,
+                        "taker_buy_ratio": round(direct_taker_ratio, 4) if direct_taker_ratio is not None else None,
+                        "taker_pressure": round(direct_taker_pressure, 4) if direct_taker_pressure is not None else None,
+                        "taker_buy_pressure_aligned": (
+                            direct_taker_pressure is not None and
+                            (direct_taker_pressure >= 0.10 if side == "LONG"
+                             else direct_taker_pressure <= -0.10)
+                        ),
+                        "recent_liquidity_sweep": direct_recent_sweep,
+                        "volume_aligned": direct_rvol is not None and direct_rvol >= 1.2,
+                        "volume_aligned_1_0": direct_rvol is not None and direct_rvol >= 1.0,
+                        "volume_aligned_1_5": direct_rvol is not None and direct_rvol >= 1.5,
+                        "volume_aligned_2_0": direct_rvol is not None and direct_rvol >= 2.0,
+                        "liquidity_sweep_source": next(
+                            (sweep_sources[k] for k in range(touch_index, max(-1, touch_index - 37), -1)
+                             if sweep_sources[k] is not None), None
+                        ),
+                        "volume_imbalance_confluence": bool(zone.get("volume_imbalance_confluence")),
+                        "bpr_confluence": bool(zone.get("bpr_confluence")),
+                        "utc_hour": utc_hour[direct_signal_index],
+                        "daily_path_direction": direct_d1dir,
+                        "weekly_path_direction": direct_w1dir,
+                        "monthly_path_direction": direct_modir,
+                        "daily_aligned": direct_d1dir == (1 if side == "LONG" else -1),
+                        "macro_time_price_aligned": direct_macro_aligned,
+                        "current_daily_open": direct_day_open,
+                        "current_weekly_open": week_open[direct_signal_index],
+                        "current_monthly_open": month_open[direct_signal_index],
+                        "ote_4h_range_aligned": direct_ote_aligned,
+                        "ote_4h_range_low": round(direct_ote_low, 2),
+                        "ote_4h_range_high": round(direct_ote_high, 2),
+                        "h4_dealing_range_low": round(low_range, 2),
+                        "h4_dealing_range_high": round(high_range, 2),
+                        "h4_trend": direct_h4_trend,
+                        "h1_trend": structure1h["snapshots"][direct_h1i]["trend"]
+                        if direct_h1i >= 0 else "NEUTRAL",
+                        "m30_trend": direct_m30_trend, "m30_aligned": direct_m30_aligned,
+                    })
+                    diagnostics["mss_direct_signals_created"] += 1
 
         # Find the first causal 5m FVG in the displacement direction after the 15m MSS.
         fvg = None
@@ -935,8 +1374,12 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 break
         if fvg is None:
             diagnostics["no_post_mss_5m_fvg"] += 1
+            audit["status"] = "MSS_WITHOUT_5M_FVG"
             continue
         fvg_index = int(fvg["created_index"])
+        audit["fvg_5m_index"] = fvg_index
+        audit["fvg_5m_low"] = round(float(fvg["low"]), 2)
+        audit["fvg_5m_high"] = round(float(fvg["high"]), 2)
         diagnostics["causal_5m_fvg"] += 1
         entry_zone = (float(fvg["low"]), float(fvg["high"]))
         entry_mid = float(fvg["mid"])
@@ -946,25 +1389,37 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             poi_low, poi_high = float(zone["low"]), float(zone["high"])
         # First FVG retest only. A failed or invalid first touch consumes it.
         diagnostics["fvg_waiting_for_retest"] += 1
-        for i in range(fvg_index + 1, min(len(candles5) - 2, fvg_index + 72)):
+        signal_added = False
+        retest_window_end = min(len(candles5) - 2, fvg_index + 72)
+        for i in range(fvg_index + 1, retest_window_end):
             bar = candles5[i]
             close = _v(bar, "c")
             if (close < entry_zone[0] if side == "LONG" else close > entry_zone[1]):
                 diagnostics["fvg_invalidated_before_retest"] += 1
+                audit["status"] = "FVG_INVALIDATED_BEFORE_RETEST"
+                audit["fvg_invalidated_index"] = i
                 break
             touched = _v(bar, "l") <= entry_zone[1] and _v(bar, "h") >= entry_zone[0]
             if not touched:
                 continue
             diagnostics["fvg_first_retest_touch"] += 1
-            rejection = (
-                close > entry_mid and close > _v(bar, "o")
-                if side == "LONG" else close < entry_mid and close < _v(bar, "o")
+            midpoint_reclaimed, strict_rejection = _fvg_retest_confirmation(
+                bar, side, entry_mid
             )
-            if not rejection:
-                diagnostics["fvg_first_retest_no_rejection"] += 1
+            if not midpoint_reclaimed:
+                diagnostics["fvg_first_retest_no_midpoint_reclaim"] += 1
+                audit["status"] = "FVG_FIRST_RETEST_NO_MIDPOINT_RECLAIM"
+                audit["fvg_first_retest_index"] = i
+                audit["fvg_first_retest_open"] = round(_v(bar, "o"), 2)
+                audit["fvg_first_retest_close"] = round(close, 2)
+                audit["fvg_midpoint"] = round(entry_mid, 2)
                 break
+            if not strict_rejection:
+                diagnostics["fvg_first_retest_midpoint_only"] += 1
             if atr5[i] is None or atr5[i] <= 0:
                 diagnostics["fvg_retest_missing_atr"] += 1
+                audit["status"] = "FVG_RETEST_MISSING_ATR"
+                audit["fvg_first_retest_index"] = i
                 break
             buffer = 0.10 * float(atr5[i])
             if side == "LONG":
@@ -1020,6 +1475,11 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             planned_rr = reward / risk if risk > 0 else 0.0
             if target is None or planned_rr < min_rr:
                 diagnostics["retest_rr_rejected"] += 1
+                audit["status"] = "FVG_RETEST_RR_REJECTED"
+                audit["fvg_first_retest_index"] = i
+                audit["planned_rr"] = round(planned_rr, 4)
+                audit["target"] = round(float(target), 2) if target is not None else None
+                audit["stop"] = round(float(stop), 2)
                 break
             h1i = h1_to_5[i]
             h4i = h4_to_5[i]
@@ -1077,7 +1537,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 ote_low = low_range + 0.618 * (high_range - low_range)
                 ote_high = low_range + 0.79 * (high_range - low_range)
             ote_aligned = ote_low <= current_close <= ote_high
-            signals.append({
+            candidate_signal = {
                 "signal_index": i, "side": side, "entry_mode": "NEXT_5M_OPEN",
                 "entry_reference": entry_mid, "stop": stop, "target": float(target),
                 "planned_rr": round(planned_rr, 4),
@@ -1132,10 +1592,40 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 "h1_trend": structure1h["snapshots"][h1i]["trend"] if h1i >= 0 else "NEUTRAL",
                 "m30_trend": m30_trend,
                 "m30_aligned": m30_aligned,
+            }
+            midpoint_close_signals.append({
+                **candidate_signal, "retest_confirmation": "MIDPOINT_CLOSE_ONLY"
             })
-            diagnostics["signals"] += 1
+            if strict_rejection:
+                signals.append({
+                    **candidate_signal,
+                    "retest_confirmation": "MIDPOINT_CLOSE_AND_DIRECTIONAL_BODY",
+                })
+                diagnostics["signals"] += 1
+                signal_added = True
+                audit["status"] = "TRADE_SIGNAL_CREATED"
+            else:
+                audit["status"] = "FVG_FIRST_RETEST_MIDPOINT_ONLY_CANDIDATE"
+            audit["fvg_first_retest_index"] = i
+            audit["fvg_first_retest_open"] = round(_v(bar, "o"), 2)
+            audit["fvg_first_retest_close"] = round(close, 2)
+            audit["fvg_midpoint"] = round(entry_mid, 2)
+            audit["fvg_directional_body_confirmed"] = strict_rejection
+            audit["planned_rr"] = round(planned_rr, 4)
+            audit["entry_zone"] = [round(entry_zone[0], 2), round(entry_zone[1], 2)]
+            audit["stop"] = round(float(stop), 2)
+            audit["target"] = round(float(target), 2)
             break
+        if not signal_added and audit["status"] == "POI_TOUCH_CONTEXT_CONFIRMED":
+            audit["status"] = "FVG_RETEST_WINDOW_EXPIRED"
 
+    diagnostics["midpoint_close_only_signals"] = midpoint_close_signals
+    diagnostics["mss_direct_signals"] = mss_direct_signals
+    diagnostics["poi_journal"] = poi_journal
+    diagnostics["poi_status_counts"] = {
+        status: sum(1 for item in poi_journal if item["status"] == status)
+        for status in sorted({item["status"] for item in poi_journal})
+    }
     diagnostics.update({
         "status": "COMPLETED",
         "candles_5m": len(candles5), "candles_15m": len(candles15),
@@ -1287,6 +1777,21 @@ def _select_filter_variant_on_train(results: dict, minimum_trades: int = 30) -> 
     }
 
 
+def _out_of_sample_edge_gate(metrics: dict | None, minimum_trades: int = 20) -> bool:
+    """Conservative holdout gate; a green train result alone is never enough."""
+    if not metrics:
+        return False
+    pf = metrics.get("profit_factor")
+    expectancy = metrics.get("expectancy_r")
+    drawdown = metrics.get("max_drawdown_pct")
+    return (
+        int(metrics.get("trades") or 0) >= int(minimum_trades)
+        and pf is not None and float(pf) >= 1.05
+        and expectancy is not None and float(expectancy) > 0
+        and drawdown is not None and float(drawdown) <= 20.0
+    )
+
+
 def build_walk_forward_report(candles: list[dict], signals: list[dict],
                               fee_bps: float = 5.0, slippage_bps: float = 2.0) -> dict:
     """Fixed chronological 60/20/20 split; filters are declared before test."""
@@ -1354,6 +1859,19 @@ def build_walk_forward_report(candles: list[dict], signals: list[dict],
     selection["test"] = (
         results[selected_variant]["segments"]["test"] if selected_variant else None
     )
+    selection["validation_gate_pass"] = _out_of_sample_edge_gate(selection["validation"])
+    selection["test_gate_pass"] = _out_of_sample_edge_gate(selection["test"])
+    selection["paper_eligible"] = bool(
+        selected_variant is not None
+        and selection["validation_gate_pass"]
+        and selection["test_gate_pass"]
+    )
+    selection["decision"] = (
+        "PAPER_CANDIDATE_ONLY_REQUIRES_MANUAL_REVIEW"
+        if selection["paper_eligible"]
+        else "NOT_ELIGIBLE_NO_SUFFICIENT_POSITIVE_HOLDOUT_EDGE"
+    )
+    selection["holdout_gate_minimum_trades"] = 20
     test_start, test_end = segments["test"]
     base_test_trades = simulate(candles, signals, test_start, test_end, fee_bps, slippage_bps)
     hourly_profile = {}

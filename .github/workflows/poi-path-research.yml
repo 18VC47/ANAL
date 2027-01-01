@@ -1,0 +1,70 @@
+name: ChartLab POI Path Research
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/poi-path-audit-v1]
+    paths:
+      - 'trade_engine/guardeer_v21.py'
+      - 'trade_engine/guardeer_v21_validation.py'
+      - 'trade_engine/poi_visual_reports.py'
+      - 'trade_engine/research_market_data.py'
+      - 'trade_engine/POI_PATH_STRATEGY.md'
+      - 'tests/**'
+      - '.github/workflows/poi-path-research.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chartlab-poi-path-research
+  cancel-in-progress: false
+
+jobs:
+  test-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install test runner
+        run: python -m pip install --upgrade pytest
+
+      - name: Run complete test suite
+        run: python -m pytest -q
+
+      - name: Run two-year 5M POI path validation
+        run: |
+          python trade_engine/guardeer_v21_validation.py \
+            --days 1825 \
+            --max-candles 530000 \
+            --fee-bps 5 \
+            --slippage-bps 2 \
+            --output-dir reports/poi_path_audit
+
+      - name: Upload POI lifecycle, backtest and chart reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chartlab-poi-path-research
+          path: |
+            reports/poi_path_audit/guardeer_v2_1_report.json
+            reports/poi_path_audit/guardeer_v2_1_signals.csv
+            reports/poi_path_audit/guardeer_v2_1_poi_lifecycle.csv
+            reports/poi_path_audit/guardeer_v2_1_test_trades.csv
+            reports/poi_path_audit/guardeer_v2_1_poi_trade_charts.html
+            reports/poi_path_audit/guardeer_v2_1_poi_lifecycle_charts.html
+            reports/poi_path_audit/guardeer_v2_1_midpoint_only_test_trades.csv
+            reports/poi_path_audit/guardeer_v2_1_midpoint_only_trade_charts.html
+            reports/poi_path_audit/guardeer_v2_1_mss_direct_test_trades.csv
+            reports/poi_path_audit/guardeer_v2_1_mss_direct_trade_charts.html
+          if-no-files-found: warn
+          retention-days: 30

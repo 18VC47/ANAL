@@ -9,7 +9,9 @@ from guardeer_v21 import (
     detect_volume_imbalances, ema_series, rolling_mean, simulate, summarise,
     structure_map, intermediate_swings, first_full_fvg_fill,
     _poi_retest_geometry, _map_completed, _rvol, _select_filter_variant_on_train,
-    idm_fvg_windows, _taker_buy_ratio,
+    idm_fvg_windows, _taker_buy_ratio, _poi_post_touch_metrics,
+    _out_of_sample_edge_gate, _full_block_mitigation_hit,
+    _fvg_retest_confirmation, _mss_direct_plan,
 )
 
 
@@ -430,3 +432,100 @@ def test_research_binance_normaliser_retains_taker_volume_and_trade_count():
     assert result["trade_count"] == 1234
     assert result["taker_buy_base"] == 7.25
     assert result["taker_buy_quote"] == 304812.5
+
+
+def test_poi_post_touch_metrics_exclude_touch_candle_and_separate_mitigation_from_close_invalidation():
+    bars = [
+        bar(0, 100, 120, 80, 100),  # touch candle: deliberately extreme; must be excluded
+        bar(1, 100, 104, 98, 103),
+        bar(2, 103, 106, 97, 105),
+        bar(3, 105, 105, 89, 91),   # full wick mitigation, but close holds above full_low
+        bar(4, 91, 92, 88, 89),     # close invalidates the bullish block
+    ]
+    zone = {"side": "LONG", "full_low": 90, "full_high": 110}
+    result = _poi_post_touch_metrics(bars, zone, 0, 95, 100)
+    assert result["touch_depth_pct"] == 100.0
+    assert result["post_touch_24h_max_favourable_pct"] == 6.0
+    assert result["post_touch_24h_max_adverse_pct"] == 12.0
+    assert result["first_reaction_within_12h_index"] == 1
+    assert result["full_mitigation_index"] == 3
+    assert result["close_invalidation_index"] == 4
+    assert result["fully_mitigated_within_24h"] is True
+    assert result["close_invalidated_within_24h"] is True
+
+
+def test_poi_post_touch_metrics_are_directionally_symmetric_for_short_zones():
+    bars = [
+        bar(0, 105, 120, 90, 105),
+        bar(1, 105, 106, 99, 100),
+        bar(2, 100, 108, 95, 97),
+        bar(3, 97, 111, 96, 108),
+    ]
+    zone = {"side": "SHORT", "full_low": 100, "full_high": 110}
+    result = _poi_post_touch_metrics(bars, zone, 0, 100, 105)
+    assert result["touch_depth_pct"] == 100.0
+    assert result["first_reaction_within_12h_index"] == 2
+    assert result["full_mitigation_index"] == 3
+    assert result["close_invalidation_index"] is None
+
+
+def test_holdout_gate_requires_minimum_sample_and_positive_net_edge():
+    good = {
+        "trades": 20, "profit_factor": 1.05,
+        "expectancy_r": 0.01, "max_drawdown_pct": 20.0,
+    }
+    assert _out_of_sample_edge_gate(good) is True
+    assert _out_of_sample_edge_gate({**good, "trades": 19}) is False
+    assert _out_of_sample_edge_gate({**good, "profit_factor": 1.04}) is False
+    assert _out_of_sample_edge_gate({**good, "expectancy_r": 0.0}) is False
+    assert _out_of_sample_edge_gate({**good, "max_drawdown_pct": 20.01}) is False
+    assert _out_of_sample_edge_gate(None) is False
+
+
+
+def test_full_block_wick_mitigation_consumes_long_and_short_pois():
+    long_zone = {"side": "LONG", "full_low": 90.0, "full_high": 100.0}
+    short_zone = {"side": "SHORT", "full_low": 100.0, "full_high": 110.0}
+    assert not _full_block_mitigation_hit({"l": 90.01, "h": 99}, long_zone)
+    assert _full_block_mitigation_hit({"l": 89.99, "h": 99}, long_zone)
+    assert not _full_block_mitigation_hit({"l": 101, "h": 109.99}, short_zone)
+    assert _full_block_mitigation_hit({"l": 101, "h": 110.01}, short_zone)
+
+
+
+def test_fvg_retest_midpoint_close_ablation_is_separate_from_body_confirmation():
+    long_zone = bar(0, 100, 103, 99, 101)
+    assert _fvg_retest_confirmation(long_zone, "LONG", 100.5) == (True, True)
+
+    long_bearish_body = bar(1, 102, 103, 100, 101)
+    assert _fvg_retest_confirmation(long_bearish_body, "LONG", 100.5) == (True, False)
+
+    short_bearish_body = bar(2, 100, 101, 97, 98)
+    assert _fvg_retest_confirmation(short_bearish_body, "SHORT", 99.0) == (True, True)
+
+    short_bullish_body = bar(3, 97, 100, 96, 99.5)
+    assert _fvg_retest_confirmation(short_bullish_body, "SHORT", 99.0) == (False, False)
+
+
+
+def test_mss_direct_entry_plan_uses_poi_invalidation_and_minimum_rr():
+    long = _mss_direct_plan(
+        "LONG", reference_entry=100, poi_low=95, poi_high=98,
+        mss_level=101, atr=2, target=110, min_rr=1.5,
+    )
+    assert long is not None
+    assert long["stop"] == 94.8
+    assert long["target"] == 110
+    assert long["planned_rr"] > 1.5
+
+    short = _mss_direct_plan(
+        "SHORT", reference_entry=100, poi_low=102, poi_high=105,
+        mss_level=99, atr=2, target=90, min_rr=1.5,
+    )
+    assert short is not None
+    assert short["stop"] == 105.2
+    assert short["planned_rr"] > 1.5
+
+    assert _mss_direct_plan(
+        "LONG", 100, 95, 98, 101, 2, 103, min_rr=1.5
+    ) is None

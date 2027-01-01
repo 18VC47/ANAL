@@ -698,6 +698,59 @@ def detect_bprs(fvgs: list[dict]) -> list[dict]:
     return out
 
 
+def _poi_post_touch_metrics(candles: list[dict], zone: dict, touch_index: int,
+                             effective_low: float, effective_high: float,
+                             horizon_bars: int = 288) -> dict:
+    """Measure the first-touch response using only bars after the touch candle.
+
+    OHLC cannot reveal intrabar sequencing, so the touch candle is excluded from
+    MFE/MAE and reaction measurements. The 24h horizon is capped by available data.
+    """
+    side = zone["side"]
+    full_low = float(zone["full_low"])
+    full_high = float(zone["full_high"])
+    start = touch_index + 1
+    stop = min(len(candles), start + max(0, int(horizon_bars)))
+    future = candles[start:stop]
+    touch_close = _v(candles[touch_index], "c")
+    width = max(effective_high - effective_low, 1e-12)
+    if side == "LONG":
+        favourable = max(((_v(x, "h") - touch_close) / touch_close * 100.0
+                          for x in future), default=0.0)
+        adverse = max(((touch_close - _v(x, "l")) / touch_close * 100.0
+                       for x in future), default=0.0)
+        full_fill = next((i for i in range(start, stop)
+                          if _v(candles[i], "l") <= full_low), None)
+        invalidation = next((i for i in range(start, stop)
+                             if _v(candles[i], "c") < full_low), None)
+        reaction = next((i for i in range(start, min(stop, touch_index + 1 + 144))
+                         if _v(candles[i], "c") > effective_high), None)
+        depth = (effective_high - max(effective_low, _v(candles[touch_index], "l"))) / width
+    else:
+        favourable = max(((touch_close - _v(x, "l")) / touch_close * 100.0
+                          for x in future), default=0.0)
+        adverse = max(((_v(x, "h") - touch_close) / touch_close * 100.0
+                       for x in future), default=0.0)
+        full_fill = next((i for i in range(start, stop)
+                          if _v(candles[i], "h") >= full_high), None)
+        invalidation = next((i for i in range(start, stop)
+                             if _v(candles[i], "c") > full_high), None)
+        reaction = next((i for i in range(start, min(stop, touch_index + 1 + 144))
+                         if _v(candles[i], "c") < effective_low), None)
+        depth = (min(effective_high, _v(candles[touch_index], "h")) - effective_low) / width
+    return {
+        "touch_depth_pct": round(min(1.0, max(0.0, depth)) * 100.0, 2),
+        "post_touch_bars_observed": len(future),
+        "post_touch_24h_max_favourable_pct": round(max(0.0, favourable), 4),
+        "post_touch_24h_max_adverse_pct": round(max(0.0, adverse), 4),
+        "first_reaction_within_12h_index": reaction,
+        "full_mitigation_index": full_fill,
+        "close_invalidation_index": invalidation,
+        "fully_mitigated_within_24h": full_fill is not None,
+        "close_invalidated_within_24h": invalidation is not None,
+    }
+
+
 def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[dict], dict]:
     """Generate causal 4H/1H POI -> 15m MSS -> 5m FVG-retest signals; sweep is an ablation, not a global prerequisite."""
     if len(candles5) < 300:
@@ -815,15 +868,40 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
     signals = []
     diagnostics = defaultdict(int)
     seen_zone_keys = set()
+    poi_journal = []
     max_poi_wait = 12 * 24 * 12  # 12 days of 5-minute candles
     for zone in zones:
         side = zone["side"]
-        source_bars = candles4h if zone["source_tf"] == "4H" else candles1h
-        zidx = int(zone["source_bar_index"])
-        z_close = float(zone["high"] if side == "LONG" else zone["low"])
+        zone_key = (
+            zone["source_tf"], zone["kind"], side, int(zone["created_index"]),
+            round(float(zone["full_low"]), 2), round(float(zone["full_high"]), 2),
+        )
+        if zone_key in seen_zone_keys:
+            diagnostics["duplicate_poi_zones_skipped"] += 1
+            continue
+        seen_zone_keys.add(zone_key)
+        zone_id = "|".join(map(str, zone_key))
+        audit = {
+            "poi_id": zone_id, "source_tf": zone["source_tf"], "kind": zone["kind"],
+            "side": side, "created_index": int(zone["created_index"]),
+            "source_start_index": int(zone["source_start_index"]),
+            "available_close_t": int(zone["available_close_t"]),
+            "first_5m_index": int(zone["first_5m_index"]),
+            "zone_low": round(float(zone["low"]), 2),
+            "zone_high": round(float(zone["high"]), 2),
+            "full_low": round(float(zone["full_low"]), 2),
+            "full_high": round(float(zone["full_high"]), 2),
+            "fvg_confluence": bool(zone.get("fvg_confluence")),
+            "bpr_confluence": bool(zone.get("bpr_confluence")),
+            "volume_imbalance_confluence": bool(zone.get("volume_imbalance_confluence")),
+            "status": "PENDING",
+        }
+        poi_journal.append(audit)
         start = int(zone["first_5m_index"])
         end = min(len(candles5) - 100, start + max_poi_wait)
         if end <= start:
+            audit["status"] = "INSUFFICIENT_FORWARD_DATA"
+            diagnostics["zones_considered"] += 1
             continue
         diagnostics["zones_considered"] += 1
         touch_index = None
@@ -846,40 +924,73 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             use_mean_threshold = mean_threshold is not None
             close = _v(bar, "c")
             invalid = close < lo if side == "LONG" else close > hi
-            if invalid:
-                break
             if use_mean_threshold:
                 threshold = float(mean_threshold)
                 touched = _v(bar, "l") <= threshold <= _v(bar, "h")
                 # Main threshold is the 50% level of the complete grouped block.
                 if side == "LONG" and close < threshold:
+                    audit.update({
+                        "status": "INVALIDATED_ON_OR_BEFORE_FIRST_TOUCH",
+                        "invalidated_index": i, "invalidated_close": round(close, 2),
+                    })
                     break
                 if side == "SHORT" and close > threshold:
+                    audit.update({
+                        "status": "INVALIDATED_ON_OR_BEFORE_FIRST_TOUCH",
+                        "invalidated_index": i, "invalidated_close": round(close, 2),
+                    })
                     break
             else:
                 touched = _v(bar, "l") <= hi and _v(bar, "h") >= lo
+            if invalid:
+                audit.update({
+                    "status": "INVALIDATED_BEFORE_FIRST_TOUCH",
+                    "invalidated_index": i, "invalidated_close": round(close, 2),
+                })
+                break
             if not touched:
                 continue
             # The first geometric touch consumes this POI. Context failure must not
             # allow a later retest to be cherry-picked as a fresh setup.
+            audit.update({
+                "status": "FIRST_TOUCH_OBSERVED",
+                "first_touch_index": i,
+                "first_touch_time": int(bar["t"]),
+                "first_touch_open": round(_v(bar, "o"), 2),
+                "first_touch_high": round(_v(bar, "h"), 2),
+                "first_touch_low": round(_v(bar, "l"), 2),
+                "first_touch_close": round(close, 2),
+                "bars_to_first_touch": i - start,
+                "touch_rule": "50_PERCENT_MEAN" if use_mean_threshold else "ZONE_OVERLAP",
+                "effective_low": round(lo, 2), "effective_high": round(hi, 2),
+                **_poi_post_touch_metrics(candles5, zone, i, lo, hi),
+            })
             if h4i < 0 or h1i < 0:
+                audit["status"] = "TOUCHED_WITHOUT_COMPLETED_HTF_CONTEXT"
                 break
             h4ctx = structure4h["snapshots"][h4i]
             if h4ctx["trend"] != ("BULLISH" if side == "LONG" else "BEARISH"):
                 diagnostics["first_touch_wrong_4h_bias"] += 1
+                audit["status"] = "TOUCHED_WRONG_4H_BIAS"
+                audit["four_hour_trend_at_touch"] = h4ctx["trend"]
                 break
             # Four pillars: fractal/4H structure, bias, liquidity, relevant POI.
             low_range, high_range = _active_dealing_range(structure4h, h4i)
             if low_range is None or high_range is None:
+                audit["status"] = "TOUCHED_WITHOUT_ACTIVE_4H_RANGE"
                 break
             midpoint = (low_range + high_range) / 2
             if zone["source_tf"] == "1H":
                 poi_midpoint = (float(zone["full_low"]) + float(zone["full_high"])) / 2
                 if not low_range <= poi_midpoint <= high_range:
                     diagnostics["one_hour_poi_outside_4h_range"] += 1
+                    audit["status"] = "TOUCHED_1H_POI_OUTSIDE_4H_RANGE"
                     break
             in_pd = close <= midpoint if side == "LONG" else close >= midpoint
             if not in_pd:
+                audit["status"] = "TOUCHED_OUTSIDE_PREMIUM_DISCOUNT_SIDE"
+                audit["four_hour_dealing_range_low"] = round(low_range, 2)
+                audit["four_hour_dealing_range_high"] = round(high_range, 2)
                 break
             # The relevant liquidity raid must occur at or shortly before the POI tap.
             sweep_flags = long_sweep_flags if side == "LONG" else short_sweep_flags
@@ -892,10 +1003,21 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             if not recent_sweep_at_touch:
                 diagnostics["poi_touch_without_recent_sweep"] += 1
             touch_index = i
+            audit["status"] = "POI_TOUCH_CONTEXT_CONFIRMED"
+            audit["four_hour_trend_at_touch"] = h4ctx["trend"]
+            audit["four_hour_dealing_range_low"] = round(low_range, 2)
+            audit["four_hour_dealing_range_high"] = round(high_range, 2)
+            audit["premium_discount_aligned"] = True
+            audit["liquidity_sweep_seen_at_touch"] = recent_sweep_at_touch
             zone = {**zone, "effective_low": lo, "effective_high": hi}
             diagnostics["poi_first_touches"] += 1
             break
         if touch_index is None:
+            if audit["status"] == "PENDING":
+                audit["status"] = (
+                    "UNTOUCHED_EXPIRED" if end >= start + max_poi_wait
+                    else "UNTOUCHED_AT_DATA_END"
+                )
             continue
 
         touch15 = bisect_right(
@@ -906,6 +1028,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
         mss = _first_post_touch_mss(candles15, structure15, touch15, side)
         if mss is None:
             diagnostics["no_15m_mss"] += 1
+            audit["status"] = "TOUCHED_NO_15M_MSS"
             continue
         effective_low = float(zone.get("effective_low", zone["low"]))
         effective_high = float(zone.get("effective_high", zone["high"]))
@@ -918,10 +1041,15 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
         )
         if invalid_before_mss:
             diagnostics["poi_invalidated_before_mss"] += 1
+            audit["status"] = "TOUCHED_INVALIDATED_BEFORE_MSS"
             continue
         mss5_index = bisect_right(close5_times, mss15_close_t)
         if mss5_index >= len(candles5) - 50:
+            audit["status"] = "MSS_TOO_CLOSE_TO_DATA_END"
             continue
+        audit["mss_15m_index"] = int(mss["index"])
+        audit["mss_15m_swing_index"] = int(mss["swing_index"])
+        audit["mss_15m_level"] = round(float(mss["level"]), 2)
         diagnostics["mss_confirmed"] += 1
 
         # Find the first causal 5m FVG in the displacement direction after the 15m MSS.
@@ -935,8 +1063,12 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 break
         if fvg is None:
             diagnostics["no_post_mss_5m_fvg"] += 1
+            audit["status"] = "MSS_WITHOUT_5M_FVG"
             continue
         fvg_index = int(fvg["created_index"])
+        audit["fvg_5m_index"] = fvg_index
+        audit["fvg_5m_low"] = round(float(fvg["low"]), 2)
+        audit["fvg_5m_high"] = round(float(fvg["high"]), 2)
         diagnostics["causal_5m_fvg"] += 1
         entry_zone = (float(fvg["low"]), float(fvg["high"]))
         entry_mid = float(fvg["mid"])
@@ -946,11 +1078,15 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             poi_low, poi_high = float(zone["low"]), float(zone["high"])
         # First FVG retest only. A failed or invalid first touch consumes it.
         diagnostics["fvg_waiting_for_retest"] += 1
-        for i in range(fvg_index + 1, min(len(candles5) - 2, fvg_index + 72)):
+        signal_added = False
+        retest_window_end = min(len(candles5) - 2, fvg_index + 72)
+        for i in range(fvg_index + 1, retest_window_end):
             bar = candles5[i]
             close = _v(bar, "c")
             if (close < entry_zone[0] if side == "LONG" else close > entry_zone[1]):
                 diagnostics["fvg_invalidated_before_retest"] += 1
+                audit["status"] = "FVG_INVALIDATED_BEFORE_RETEST"
+                audit["fvg_invalidated_index"] = i
                 break
             touched = _v(bar, "l") <= entry_zone[1] and _v(bar, "h") >= entry_zone[0]
             if not touched:
@@ -962,9 +1098,13 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             )
             if not rejection:
                 diagnostics["fvg_first_retest_no_rejection"] += 1
+                audit["status"] = "FVG_FIRST_RETEST_NO_REJECTION"
+                audit["fvg_first_retest_index"] = i
                 break
             if atr5[i] is None or atr5[i] <= 0:
                 diagnostics["fvg_retest_missing_atr"] += 1
+                audit["status"] = "FVG_RETEST_MISSING_ATR"
+                audit["fvg_first_retest_index"] = i
                 break
             buffer = 0.10 * float(atr5[i])
             if side == "LONG":
@@ -1020,6 +1160,11 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             planned_rr = reward / risk if risk > 0 else 0.0
             if target is None or planned_rr < min_rr:
                 diagnostics["retest_rr_rejected"] += 1
+                audit["status"] = "FVG_RETEST_RR_REJECTED"
+                audit["fvg_first_retest_index"] = i
+                audit["planned_rr"] = round(planned_rr, 4)
+                audit["target"] = round(float(target), 2) if target is not None else None
+                audit["stop"] = round(float(stop), 2)
                 break
             h1i = h1_to_5[i]
             h4i = h4_to_5[i]
@@ -1134,8 +1279,22 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 "m30_aligned": m30_aligned,
             })
             diagnostics["signals"] += 1
+            signal_added = True
+            audit["status"] = "TRADE_SIGNAL_CREATED"
+            audit["fvg_first_retest_index"] = i
+            audit["planned_rr"] = round(planned_rr, 4)
+            audit["entry_zone"] = [round(entry_zone[0], 2), round(entry_zone[1], 2)]
+            audit["stop"] = round(float(stop), 2)
+            audit["target"] = round(float(target), 2)
             break
+        if not signal_added and audit["status"] == "POI_TOUCH_CONTEXT_CONFIRMED":
+            audit["status"] = "FVG_RETEST_WINDOW_EXPIRED"
 
+    diagnostics["poi_journal"] = poi_journal
+    diagnostics["poi_status_counts"] = {
+        status: sum(1 for item in poi_journal if item["status"] == status)
+        for status in sorted({item["status"] for item in poi_journal})
+    }
     diagnostics.update({
         "status": "COMPLETED",
         "candles_5m": len(candles5), "candles_15m": len(candles15),

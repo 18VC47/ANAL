@@ -179,21 +179,32 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
     for i, b in enumerate(base):
         now = b["close_t"]
         # A pending signal is entered at the next 5M open; no same-bar fill.
+        pending_rejected = False
         if pending is not None and position is None:
+            # The actual next-5M open is now observable; only now evaluate fill RR.
             e = b["o"]
             side = pending["side"]
             stop = pending["stop"]
             target = pending["target"]
             risk_frac = abs(e - stop) / e if e else 0.0
-            reward_frac = (target - e) / e if side == "LONG" else (e - target) / e
-            if risk_frac > 0 and reward_frac / risk_frac >= min_rr:
+            reward_frac = (target - e) / e if side == "LONG" and e else (
+                (e - target) / e if e else 0.0
+            )
+            stop_not_gapped = (e > stop) if side == "LONG" else (e < stop)
+            if risk_frac > 0 and stop_not_gapped and reward_frac / risk_frac >= min_rr:
                 position = {
                     "side": side, "entry": e, "stop": stop, "target": target,
                     "entry_i": i, "entry_t": b["t"], "risk_frac": risk_frac,
-                    "zone_id": pending["zone_id"], "poi_source": pending["poi_source"],
+                    "zone_id": pending["zone_id"], "target_id": pending["target_id"],
+                    "poi_source": pending["poi_source"],
                     "entry_tf": entry_minutes, "rr_plan": reward_frac / risk_frac,
                 }
+                consumed.add(pending["target_id"])
+            else:
+                pending_rejected = True
             pending = None
+        if pending_rejected:
+            continue
 
         # Manage open position with conservative stop-first same-bar handling.
         if position is not None and i >= position["entry_i"]:
@@ -271,6 +282,13 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
             elif last_highs[-1]["price"] > last_highs[-2]["price"] and last_lows[-1]["price"] > last_lows[-2]["price"]:
                 trend = 1
         if trend == 0:
+            # Even without a directional bias, consume any already-retested POIs.
+            # Otherwise a level first touched during neutral structure could be
+            # incorrectly treated as fresh after the 4H trend later becomes clear.
+            for z in reversed(active):
+                if z["id"] not in consumed and z["id"] not in invalidated and not z.get("touched"):
+                    if b["l"] <= z["high"] and b["h"] >= z["low"]:
+                        z["touched"] = True
             setup = None
             continue
 
@@ -343,28 +361,19 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
         if not (retest and hold):
             continue
 
-        entry = base[i+1]["o"] if i + 1 < len(base) else None
-        if entry is None:
-            setup = None
-            continue
         stop_pad = (atrs[i] or b["h"] - b["l"]) * 0.10
         stop = z["low"] - stop_pad if side == "LONG" else z["high"] + stop_pad
-        risk = abs(entry - stop)
-        if risk <= 0:
-            setup = None
-            continue
-        target_info = _target_zone(all_known, side, entry, now, consumed, invalidated)
+        # Target must be a confirmed opposing POI already known at signal time.
+        # Entry price and RR are checked at the next 5M open in the pending block.
+        target_probe = b["c"]
+        target_info = _target_zone(all_known, side, target_probe, now, consumed, invalidated)
         if target_info is None:
             setup = None
             continue
         _, target, target_id = target_info
-        reward = (target - entry) if side == "LONG" else (entry - target)
-        if reward <= 0 or reward / risk < min_rr:
-            setup = None
-            continue
         pending = {"side": side, "stop": stop, "target": target,
-                   "zone_id": z["id"], "poi_source": z["source"]}
-        consumed.add(target_id)
+                   "zone_id": z["id"], "target_id": target_id,
+                   "poi_source": z["source"]}
         setup = None
 
     return trades

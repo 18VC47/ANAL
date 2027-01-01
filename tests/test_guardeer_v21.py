@@ -11,6 +11,7 @@ from guardeer_v21 import (
     _poi_retest_geometry, _map_completed, _rvol, _select_filter_variant_on_train,
     idm_fvg_windows, _taker_buy_ratio, _poi_post_touch_metrics,
     _out_of_sample_edge_gate, _full_block_mitigation_hit,
+    _fvg_retest_confirmation,
 )
 
 
@@ -489,3 +490,18 @@ def test_full_block_wick_mitigation_consumes_long_and_short_pois():
     assert _full_block_mitigation_hit({"l": 89.99, "h": 99}, long_zone)
     assert not _full_block_mitigation_hit({"l": 101, "h": 109.99}, short_zone)
     assert _full_block_mitigation_hit({"l": 101, "h": 110.01}, short_zone)
+
+
+
+def test_fvg_retest_midpoint_close_ablation_is_separate_from_body_confirmation():
+    long_zone = bar(0, 100, 103, 99, 101)
+    assert _fvg_retest_confirmation(long_zone, "LONG", 100.5) == (True, True)
+
+    long_bearish_body = bar(1, 102, 103, 100, 101)
+    assert _fvg_retest_confirmation(long_bearish_body, "LONG", 100.5) == (True, False)
+
+    short_bearish_body = bar(2, 100, 101, 97, 98)
+    assert _fvg_retest_confirmation(short_bearish_body, "SHORT", 99.0) == (True, True)
+
+    short_bullish_body = bar(3, 97, 100, 96, 99.5)
+    assert _fvg_retest_confirmation(short_bullish_body, "SHORT", 99.0) == (False, False)

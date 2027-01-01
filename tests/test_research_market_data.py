@@ -82,3 +82,34 @@ def test_archive_history_uses_only_completed_current_month_daily_files(monkeypat
     assert [row["t"] for row in rows] == [feb1, feb2]
     assert len(calls) == 2
     assert all("2024-02-03" not in url for url in calls)
+
+
+
+def test_archive_history_falls_back_to_daily_files_when_monthly_zip_is_delayed(monkeypatch):
+    end = int(datetime(2024, 2, 1, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    jan30 = int(datetime(2024, 1, 30, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    requested = []
+
+    def fake_download(url):
+        requested.append(url)
+        if "/monthly/" in url:
+            raise market.urllib.error.HTTPError(url, 404, "Not published", None, None)
+        filename = url.rsplit("/", 1)[-1].replace(".zip", "")
+        day = int(filename.rsplit("-", 1)[1])
+        day_start = int(datetime(2024, 1, day, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        if day == 31:
+            raise market.urllib.error.HTTPError(url, 404, "Not published", None, None)
+        return [{
+            "t": day_start, "close_t": day_start + 299_999,
+            "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.5, "v": 1.0,
+            "qv": 10.5, "trade_count": 1,
+            "taker_buy_base": 0.5, "taker_buy_quote": 5.25,
+        }]
+
+    monkeypatch.setattr(market, "_download_archive_rows", fake_download)
+    rows = market._fetch_archive_history("5m", 2, 1000, end_ms=end)
+    assert rows
+    assert rows[0]["t"] == jan30
+    assert all(row["t"] < end for row in rows)
+    assert any("/monthly/" in url for url in requested)
+    assert any("2024-01-30.zip" in url for url in requested)

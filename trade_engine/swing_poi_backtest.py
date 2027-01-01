@@ -110,7 +110,7 @@ def _metrics(trades):
         peak = max(peak, equity)
         max_dd = max(max_dd, (peak - equity) / peak if peak else 0.0)
     n = len(trades)
-    net_10k = sum(t["net_return"] * 10_000 for t in trades)
+    net_10k = sum((t["net_return_pct"] / 100.0) * 10_000 for t in trades)
     net_risk100 = sum(t["net_r"] * 100 for t in trades)
     return {
         "trades": n, "wins": len(wins), "losses": len(losses),

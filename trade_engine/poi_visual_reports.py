@@ -114,6 +114,158 @@ def _vertical_marker(index, start, step, left, top, plot_h, label, stroke):
     )
 
 
+def write_poi_touch_charts_html(candles, poi_rows, path, max_charts=24):
+    """Chart a balanced sample of 4H/1H POIs, including no-touch and invalidated zones."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = list(poi_rows or [])
+    if len(rows) > max_charts:
+        positions = [
+            round(i * (len(rows) - 1) / (max_charts - 1))
+            for i in range(max_charts)
+        ] if max_charts > 1 else [len(rows) - 1]
+        rows = [rows[i] for i in sorted(set(positions))]
+
+    sections = []
+    width, height = 1120, 520
+    left, right, top, bottom = 80, 24, 36, 48
+    plot_w, plot_h = width - left - right, height - top - bottom
+
+    for number, row in enumerate(rows, 1):
+        first_available = int(row.get("first_5m_index", 0))
+        touch = row.get("first_touch_index")
+        invalid = row.get("invalidated_index")
+        mitigation = row.get("full_mitigation_index")
+        reaction = row.get("first_reaction_within_12h_index")
+        if touch is not None:
+            anchor = int(touch)
+            start = max(0, anchor - 48)
+            end = min(len(candles), max(anchor + 73, start + 2))
+        elif invalid is not None:
+            anchor = int(invalid)
+            start = max(0, anchor - 48)
+            end = min(len(candles), max(anchor + 25, start + 2))
+        else:
+            start = max(0, first_available - 12)
+            end = min(len(candles), max(first_available + 73, start + 2))
+        sample = candles[start:end]
+        if len(sample) < 2:
+            continue
+
+        zone_low = float(row.get("zone_low", row.get("full_low", 0.0)))
+        zone_high = float(row.get("zone_high", row.get("full_high", 0.0)))
+        full_low = float(row.get("full_low", zone_low))
+        full_high = float(row.get("full_high", zone_high))
+        values = [float(candle[key]) for candle in sample for key in ("h", "l")]
+        values.extend([zone_low, zone_high, full_low, full_high])
+        low, high = min(values), max(values)
+        pad = max((high - low) * 0.08, high * 0.0003, 1e-6)
+        low, high = low - pad, high + pad
+        step = plot_w / len(sample)
+        candle_w = max(1.0, min(7.0, step * 0.62))
+        parts = [
+            f'<svg viewBox="0 0 {width} {height}" role="img" '
+            f'aria-label="BTCUSDT POI lifecycle chart {number}" '
+            f'style="width:100%;height:auto;background:#101827;border-radius:12px">'
+        ]
+
+        for grid in range(5):
+            price = high - (high - low) * grid / 4
+            y = _price_y(price, low, high, top, plot_h)
+            parts.append(
+                f'<line x1="{left}" y1="{y:.2f}" x2="{width-right}" y2="{y:.2f}" '
+                'stroke="#344256" stroke-width="1"/>'
+            )
+            parts.append(
+                f'<text x="8" y="{y+4:.2f}" fill="#c4cfdd" font-size="12">'
+                f'${price:,.0f}</text>'
+            )
+
+        # Full block is a faint band; active OB wick-overlap / AOB range is stronger.
+        for zlo, zhi, fill, opacity, label in (
+            (full_low, full_high, "#94a3b8", "0.14", "Full block"),
+            (min(zone_low, zone_high), max(zone_low, zone_high), "#a78bfa", "0.32", "Active POI zone"),
+        ):
+            y1 = _price_y(zhi, low, high, top, plot_h)
+            y2 = _price_y(zlo, low, high, top, plot_h)
+            parts.append(
+                f'<rect x="{left}" y="{y1:.2f}" width="{plot_w}" '
+                f'height="{max(1, y2-y1):.2f}" fill="{fill}" opacity="{opacity}">'
+                f'<title>{label}: {zlo:.2f}–{zhi:.2f}</title></rect>'
+            )
+
+        for offset, candle in enumerate(sample):
+            x = left + (offset + 0.5) * step
+            yo = _price_y(candle["o"], low, high, top, plot_h)
+            yc = _price_y(candle["c"], low, high, top, plot_h)
+            yh = _price_y(candle["h"], low, high, top, plot_h)
+            yl = _price_y(candle["l"], low, high, top, plot_h)
+            fill = "#22c55e" if float(candle["c"]) >= float(candle["o"]) else "#ef4444"
+            parts.append(
+                f'<line x1="{x:.2f}" y1="{yh:.2f}" x2="{x:.2f}" y2="{yl:.2f}" '
+                f'stroke="{fill}" stroke-width="1.1"/>'
+            )
+            parts.append(
+                f'<rect x="{x-candle_w/2:.2f}" y="{min(yo,yc):.2f}" '
+                f'width="{candle_w:.2f}" height="{max(1.2,abs(yc-yo)):.2f}" fill="{fill}"/>'
+            )
+
+        for idx, label, color in (
+            (first_available, "POI became available", "#f8fafc"),
+            (touch, "First POI touch", "#c084fc"),
+            (reaction, "First reaction outside POI", "#4ade80"),
+            (mitigation, "Full block mitigation", "#fb923c"),
+            (invalid, "Close invalidation", "#fb7185"),
+        ):
+            if idx is not None and start <= int(idx) < end:
+                parts.append(_vertical_marker(int(idx), start, step, left, top, plot_h, label, color))
+
+        parts.append(
+            f'<text x="{left}" y="{height-16}" fill="#c4cfdd" font-size="12">'
+            f'{_iso_ms(sample[0]["t"])}</text>'
+            f'<text x="{width-right}" y="{height-16}" text-anchor="end" '
+            f'fill="#c4cfdd" font-size="12">{_iso_ms(sample[-1]["close_t"])}</text>'
+            '</svg>'
+        )
+        status = html.escape(str(row.get("status", "UNKNOWN")))
+        source_tf = html.escape(str(row.get("source_tf", "")))
+        kind = html.escape(str(row.get("kind", "")))
+        side = html.escape(str(row.get("side", "")))
+        poi_id = html.escape(str(row.get("poi_id", "")))
+        bars_to_touch = row.get("bars_to_first_touch")
+        touch_text = "No first touch observed in its observation window" if touch is None else (
+            f"First touch after {bars_to_touch} five-minute bars"
+        )
+        sections.append(
+            f'<section class="trade"><h2>POI {number}: {source_tf} {kind} · {side}</h2>'
+            f'<p>Status: <b>{status}</b> · {html.escape(touch_text)} · '
+            f'Zone: {zone_low:,.2f}–{zone_high:,.2f} · '
+            f'Full block: {full_low:,.2f}–{full_high:,.2f}</p>'
+            f'<p>Touch depth: {row.get("touch_depth_pct", "n/a")}% · '
+            f'24h favourable excursion: {row.get("post_touch_24h_max_favourable_pct", "n/a")}% · '
+            f'24h adverse excursion: {row.get("post_touch_24h_max_adverse_pct", "n/a")}%</p>'
+            f'<p class="muted">{poi_id}</p>{"".join(parts)}</section>'
+        )
+
+    body = "".join(sections) if sections else (
+        "<p>No POI zones were available to chart in this dataset.</p>"
+    )
+    document = (
+        '<!doctype html><html><head><meta charset="utf-8"><title>ChartLab POI lifecycle charts</title>'
+        '<style>body{background:#0b1220;color:#e5edf7;font:14px Arial,sans-serif;margin:0;padding:24px}'
+        'main{max-width:1180px;margin:auto}.trade{background:#162235;border:1px solid #334155;'
+        'border-radius:14px;padding:18px;margin:20px 0}.trade h2{margin:0 0 8px;font-size:19px}'
+        '.trade p{color:#cbd5e1;line-height:1.55;margin:6px 0}.muted{font-size:11px;overflow-wrap:anywhere}'
+        '</style></head><body><main><h1>ChartLab · 4H/1H POI lifecycle charts</h1>'
+        '<p>POI availability, first touch, reaction, full mitigation and close invalidation. '
+        'Each chart is a local price window; the CSV has complete lifecycle indices and all POI rows. '
+        'No-touch means no qualifying touch was recorded in the observed window, not a future-touch probability.</p>'
+        + body + '</main></body></html>'
+    )
+    path.write_text(document, encoding="utf-8")
+    return path
+
+
 def write_trade_charts_html(candles, trades, path, max_charts=18):
     """Create a self-contained SVG candlestick chart for each sampled test trade."""
     path = Path(path)

@@ -23,7 +23,7 @@ def iso(ms: int) -> str:
 
 
 def build_topdown_entry_matrix_report(candles, signals_by_model, fee_bps=5.0, slippage_bps=2.0):
-    """Chronological 60/20/20 comparison; model gates use train/validation only."""
+    """Chronological 60/20/20 comparison; all context gates are selected train/validation-only."""
     n = len(candles)
     train_end, validation_end = int(n * .60), int(n * .80)
     segments = {
@@ -31,40 +31,100 @@ def build_topdown_entry_matrix_report(candles, signals_by_model, fee_bps=5.0, sl
         "validation": (train_end, validation_end),
         "test": (validation_end, n),
     }
-    report = {"split": {name: {"start_index": a, "end_index": b} for name, (a, b) in segments.items()},
-              "models": {}}
+    report = {
+        "split": {name: {"start_index": a, "end_index": b} for name, (a, b) in segments.items()},
+        "models": {},
+        "context_filter_models": {},
+    }
     eligible = []
-    trade_records = {}
-    for name, model_signals in sorted(signals_by_model.items()):
-        model = {"candidate_signals": len(model_signals), "segments": {}}
+
+    def evaluate(name, candidates, destination, test_records):
+        model = {"candidate_signals": len(candidates), "segments": {}}
         for segment, (start, end) in segments.items():
-            trades = simulate(candles, model_signals, start, end,
+            trades = simulate(candles, candidates, start, end,
                               fee_bps=fee_bps, slippage_bps=slippage_bps,
                               max_hold=288, min_rr=0.95)
             stats = summarise(trades)
             model["segments"][segment] = stats
             if segment == "test":
-                trade_records[name] = trades
+                test_records[name] = trades
         train, validation = model["segments"]["train"], model["segments"]["validation"]
-        pass_train = (train["trades"] >= 30 and train["win_rate_pct"] >= 50.0
-                      and train["profit_factor"] is not None and train["profit_factor"] > 1.0
-                      and train["expectancy_r"] is not None and train["expectancy_r"] > 0)
-        pass_validation = (validation["trades"] >= 10 and validation["win_rate_pct"] >= 50.0
-                           and validation["profit_factor"] is not None and validation["profit_factor"] > 1.0
-                           and validation["expectancy_r"] is not None and validation["expectancy_r"] > 0)
+        pass_train = (
+            train["trades"] >= 30 and train["win_rate_pct"] >= 50.0
+            and train["profit_factor"] is not None and train["profit_factor"] > 1.0
+            and train["expectancy_r"] is not None and train["expectancy_r"] > 0
+            and train["fixed_10000_net_pnl_inr"] > 0
+        )
+        pass_validation = (
+            validation["trades"] >= 10 and validation["win_rate_pct"] >= 50.0
+            and validation["profit_factor"] is not None and validation["profit_factor"] > 1.0
+            and validation["expectancy_r"] is not None and validation["expectancy_r"] > 0
+            and validation["fixed_10000_net_pnl_inr"] > 0
+        )
         model["train_gate_passed"] = pass_train
         model["validation_gate_passed"] = pass_validation
         if pass_train and pass_validation:
             eligible.append((train["expectancy_r"], train["profit_factor"], name))
-        report["models"][name] = model
+        destination[name] = model
+
+    trade_records = {}
+    for name, model_signals in sorted(signals_by_model.items()):
+        # Per-route variants remain independently measured without extra filters;
+        # the broad entry models get an additional predeclared HTF-context ablation.
+        if "__" in name:
+            evaluate(name, model_signals, report["models"], trade_records)
+            continue
+        evaluate(name, model_signals, report["models"], trade_records)
+
+        filters = {
+            "CONT_H4_ALIGNED": lambda s: (
+                not s.get("countertrend") and s.get("h4_aligned") is True
+            ),
+            "CONT_H4_H1_ALIGNED": lambda s: (
+                not s.get("countertrend") and s.get("h4_aligned") is True
+                and s.get("h1_aligned") is True
+            ),
+            "CONT_H4_H1_PD": lambda s: (
+                not s.get("countertrend") and s.get("h4_aligned") is True
+                and s.get("h1_aligned") is True and s.get("poi_location_aligned") is True
+            ),
+            "REVERSAL_SWEEP": lambda s: (
+                s.get("countertrend") is True and s.get("recent_liquidity_sweep") is True
+            ),
+            "REVERSAL_SWEEP_PD": lambda s: (
+                s.get("countertrend") is True and s.get("recent_liquidity_sweep") is True
+                and s.get("poi_location_aligned") is True
+            ),
+            "DAILY_ALIGNED": lambda s: s.get("daily_aligned") is True,
+            "DAILY_NOT_OPPOSING": lambda s: (
+                s.get("daily_aligned") is True or s.get("daily_trend") == "NEUTRAL"
+            ),
+            "H4_H1_OR_SWEEP_REVERSAL": lambda s: (
+                (not s.get("countertrend") and s.get("h4_aligned") is True
+                 and s.get("h1_aligned") is True)
+                or (s.get("countertrend") is True and s.get("recent_liquidity_sweep") is True)
+            ),
+            "CONTEXT_SCORE_GE3": lambda s: int(s.get("context_score") or 0) >= 3,
+            "POI_PREMIUM_DISCOUNT": lambda s: s.get("poi_location_aligned") is True,
+        }
+        for filter_name, predicate in filters.items():
+            selected = [signal for signal in model_signals if predicate(signal)]
+            filtered_name = f"{name}__{filter_name}"
+            evaluate(filtered_name, selected, report["context_filter_models"], trade_records)
+
     report["selection"] = (
-        {"selected_on_train_and_validation": max(eligible)[2],
-         "rule": "At least 30 train trades and 10 validation trades; both segments require win rate >=50%, PF >1.0 and positive expectancy. Untouched test is never used for selection."}
+        {
+            "selected_on_train_and_validation": max(eligible)[2],
+            "rule": "At least 30 train trades and 10 validation trades; both segments require >=50% win rate, PF >1.0, positive expectancy and positive net P&L after costs. The untouched test is never used for selection."
+        }
         if eligible else
-        {"selected_on_train_and_validation": None,
-         "rule": "No model passed >=30 train trades, >=10 validation trades, 50% win rate, PF >1.0 and positive expectancy in both segments. Test results are diagnostic only."}
+        {
+            "selected_on_train_and_validation": None,
+            "rule": "No model passed >=30 train trades, >=10 validation trades, >=50% win rate, PF >1.0, positive expectancy and positive net P&L after costs in both segments. Test results are diagnostic only."
+        }
     )
     return report, trade_records
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()

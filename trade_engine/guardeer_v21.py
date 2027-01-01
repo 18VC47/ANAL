@@ -823,7 +823,8 @@ def _poi_post_touch_metrics(candles: list[dict], zone: dict, touch_index: int,
 
 
 def generate_signals(candles5: list[dict], min_rr: float = 1.5,
-                     allow_1h_reversal: bool = False) -> tuple[list[dict], dict]:
+                     allow_1h_reversal: bool = False,
+                     enable_topdown_matrix: bool = False) -> tuple[list[dict], dict]:
     """Generate 4H continuation signals plus an optional sweep-confirmed 1H reversal fallback."""
     if len(candles5) < 300:
         return [], {"status": "INSUFFICIENT_5M_HISTORY", "candles": len(candles5)}
@@ -841,6 +842,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
     structure30m = structure_map(candles30m)
     structure1h = structure_map(candles1h)
     structure4h = structure_map(candles4h, nested=True)
+    structure5 = structure_map(candles5) if enable_topdown_matrix else None
     fvgs1h = detect_fvgs(candles1h)
     fvgs4h = detect_fvgs(candles4h)
     obs1h = detect_order_blocks(candles1h, structure1h, fvgs1h)
@@ -900,6 +902,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
         first_fill = first_full_fvg_fill(candles5, fvg, first_after, 12 * 24 * 12)
         fvg_first_fill_1h[int(fvg["created_index"])] = first_fill
     close15_times = [int(x["close_t"]) for x in candles15]
+    close30_times = [int(x["close_t"]) for x in candles30m]
     close1h_times = [int(x["close_t"]) for x in candles1h]
     close4h_times = [int(x["close_t"]) for x in candles4h]
     close1d_times = [int(x["close_t"]) for x in candles1d]
@@ -940,6 +943,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
     signals = []
     midpoint_close_signals = []
     mss_direct_signals = []
+    topdown_matrix = defaultdict(list)
     diagnostics = defaultdict(int)
     seen_zone_keys = set()
     poi_journal = []
@@ -1175,9 +1179,170 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                 audit["bars_observed_for_touch"] = max(0, end - start)
             continue
 
+        # Independent top-down entry matrix: a POI touch is not discarded merely
+        # because the legacy 15M -> 5M FVG-retest chain later fails. Daily/4H/1H
+        # define context; 30M/15M/5M define three separately backtested entries.
+        if enable_topdown_matrix and audit.get("status") != "FULLY_MITIGATED_AT_FIRST_TOUCH":
+            touch_h4i, touch_h1i, touch_d1i = (
+                h4_to_5[touch_index], h1_to_5[touch_index], d1_to_5[touch_index]
+            )
+            if touch_h4i >= 0 and touch_h1i >= 0 and touch_d1i >= 0:
+                h4_trend_touch = structure4h["snapshots"][touch_h4i]["trend"]
+                h1_trend_touch = structure1h["snapshots"][touch_h1i]["trend"]
+                expected = "BULLISH" if side == "LONG" else "BEARISH"
+                countertrend = h4_trend_touch not in (expected, "NEUTRAL")
+                sweep_flags_touch = long_sweep_flags if side == "LONG" else short_sweep_flags
+                recent_sweep_touch = any(
+                    sweep_flags_touch[k] for k in range(max(0, touch_index - 36), touch_index + 1)
+                )
+                h4_range_touch = _active_dealing_range(structure4h, touch_h4i)
+                h1_range_touch = _active_dealing_range(structure1h, touch_h1i)
+                range_touch = h4_range_touch if zone["source_tf"] == "4H" else h1_range_touch
+                range_ok = range_touch[0] is not None and range_touch[1] is not None
+                if zone["source_tf"] == "1H" and h4_range_touch[0] is not None:
+                    poi_center = (float(zone["full_low"]) + float(zone["full_high"])) / 2
+                    range_ok = range_ok and h4_range_touch[0] <= poi_center <= h4_range_touch[1]
+                if range_ok and (not countertrend or recent_sweep_touch):
+                    # The zone itself must be in the correct parent dealing-range
+                    # half. We deliberately do NOT use the touch candle's close as
+                    # the PD test; that wrongly rejects deep, valid mitigation taps.
+                    source_mid = (float(range_touch[0]) + float(range_touch[1])) / 2
+                    poi_center = (float(zone["full_low"]) + float(zone["full_high"])) / 2
+                    location_aligned = poi_center <= source_mid if side == "LONG" else poi_center >= source_mid
+                    touch15_idx = bisect_right(close15_times, int(candles5[touch_index]["close_t"])) - 1
+                    touch30_idx = bisect_right(close30_times, int(candles5[touch_index]["close_t"])) - 1
+                    touch5_idx = touch_index
+                    reversal_choch = (
+                        _first_post_touch_choch(candles15, structure15, touch15_idx, side, 48)
+                        if countertrend and touch15_idx >= 0 else None
+                    )
+                    if not countertrend or reversal_choch is not None:
+                        # If Daily opposes but 4H/1H agree, do not kill a valid intraday
+                        # continuation. Daily path is recorded as context, not a hard gate.
+                        daily_dir_touch = daily_direction[touch_d1i]
+                        h1_aligned_touch = h1_trend_touch == expected
+                        context_score = (
+                            2 * int(h4_trend_touch == expected)
+                            + int(h1_aligned_touch)
+                            + int(daily_dir_touch == (1 if side == "LONG" else -1))
+                        )
+                        tf_specs = [
+                            ("30M", candles30m, structure30m, touch30_idx, close30_times, 24),
+                            ("15M", candles15, structure15, touch15_idx, close15_times, 48),
+                            ("5M", candles5, structure5, touch5_idx, close5_times, 144),
+                        ]
+                        for entry_tf, tf_bars, tf_structure, tf_touch, tf_close_times, max_wait in tf_specs:
+                            if tf_touch < 0:
+                                continue
+                            if countertrend and entry_tf == "15M":
+                                confirmation = reversal_choch
+                            else:
+                                confirmation = _first_post_touch_mss(
+                                    tf_bars, tf_structure, tf_touch, side, max_wait
+                                )
+                            if confirmation is None:
+                                continue
+                            # For reversals, the lower-timeframe trigger must occur only
+                            # after the 15M CHoCH; never enter before reversal confirmation.
+                            if countertrend and entry_tf != "15M":
+                                confirm_close_t = int(tf_bars[int(confirmation["index"])]["close_t"])
+                                choch_close_t = int(candles15[int(reversal_choch["index"])]["close_t"])
+                                if confirm_close_t <= choch_close_t:
+                                    continue
+                            confirm_idx = int(confirmation["index"])
+                            signal_index = bisect_right(
+                                close5_times, int(tf_bars[confirm_idx]["close_t"])
+                            ) - 1
+                            if signal_index <= touch_index or signal_index >= len(candles5) - 300:
+                                continue
+                            # Full-block mitigation at any later point consumes the POI.
+                            full_low, full_high = float(zone["full_low"]), float(zone["full_high"])
+                            if any(
+                                (_v(candles5[k], "l") <= full_low if side == "LONG"
+                                 else _v(candles5[k], "h") >= full_high)
+                                for k in range(touch_index + 1, signal_index + 1)
+                            ):
+                                continue
+                            atr_value = atr5[signal_index]
+                            if atr_value is None or atr_value <= 0:
+                                continue
+                            signal_entry_ref = _v(candles5[signal_index], "c")
+                            stop = (
+                                full_low - 0.12 * float(atr_value) if side == "LONG"
+                                else full_high + 0.12 * float(atr_value)
+                            )
+                            risk = signal_entry_ref - stop if side == "LONG" else stop - signal_entry_ref
+                            if risk <= 0 or risk / signal_entry_ref > 0.025:
+                                continue
+                            # Nearest confirmed, not-yet-swept HTF liquidity pool.
+                            liquidity_candidates = []
+                            source_sets = [
+                                (candles4h, structure4h, touch_h4i),
+                                (candles1h, structure1h, touch_h1i),
+                            ]
+                            for src_bars, src_structure, src_idx in source_sets:
+                                pivots = src_structure["highs"] if side == "LONG" else src_structure["lows"]
+                                for pivot in pivots:
+                                    if int(pivot["confirm_index"]) > src_idx:
+                                        continue
+                                    level = float(pivot["price"])
+                                    if (level <= signal_entry_ref if side == "LONG" else level >= signal_entry_ref):
+                                        continue
+                                    confirm_pivot = int(pivot["confirm_index"])
+                                    is_swept = any(
+                                        (_v(src_bars[q], "h") >= level if side == "LONG"
+                                         else _v(src_bars[q], "l") <= level)
+                                        for q in range(confirm_pivot + 1, src_idx + 1)
+                                    )
+                                    if not is_swept:
+                                        liquidity_candidates.append(level)
+                            previous_day = candles1d[touch_d1i]
+                            daily_level = _v(previous_day, "h" if side == "LONG" else "l")
+                            if (daily_level > signal_entry_ref if side == "LONG"
+                                else daily_level < signal_entry_ref):
+                                liquidity_candidates.append(daily_level)
+                            if not liquidity_candidates:
+                                continue
+                            liq_target = (
+                                min(liquidity_candidates) if side == "LONG"
+                                else max(liquidity_candidates)
+                            )
+                            liq_reward = liq_target - signal_entry_ref if side == "LONG" else signal_entry_ref - liq_target
+                            liq_rr = liq_reward / risk
+                            if liq_rr < 1.0:
+                                continue
+                            for target_rr in (1.0, 1.25, 1.5):
+                                if liq_rr + 1e-9 < target_rr:
+                                    continue
+                                target = (
+                                    signal_entry_ref + target_rr * risk if side == "LONG"
+                                    else signal_entry_ref - target_rr * risk
+                                )
+                                model = f"{entry_tf}_RR_{target_rr:.2f}"
+                                topdown_matrix[model].append({
+                                    "signal_index": signal_index, "side": side,
+                                    "entry_tf": entry_tf, "setup_type": "1H_4H_REVERSAL" if countertrend else "HTF_CONTINUATION",
+                                    "poi_tf": zone["source_tf"], "poi_module": zone["kind"],
+                                    "poi_created_index": int(zone["created_index"]),
+                                    "touch_index": int(touch_index),
+                                    "confirmation_index": confirm_idx,
+                                    "confirmation_level": float(confirmation["level"]),
+                                    "entry_reference": signal_entry_ref,
+                                    "stop": round(stop, 8), "target": round(target, 8),
+                                    "planned_rr": target_rr,
+                                    "target_liquidity": round(liq_target, 8),
+                                    "daily_path_direction": int(daily_dir_touch),
+                                    "daily_aligned": daily_dir_touch == (1 if side == "LONG" else -1),
+                                    "h4_trend": h4_trend_touch, "h1_trend": h1_trend_touch,
+                                    "h4_aligned": h4_trend_touch == expected,
+                                    "h1_aligned": h1_aligned_touch,
+                                    "context_score": context_score,
+                                    "countertrend": bool(countertrend),
+                                    "recent_liquidity_sweep": bool(recent_sweep_touch),
+                                    "poi_location_aligned": bool(location_aligned),
+                                })
+
         touch15 = bisect_right(
-            [int(x["t"]) for x in candles15], int(candles5[touch_index]["t"])
-        ) - 1  # 15m candle containing the POI tap; exclude it from post-touch pivots.
         if touch15 < 0:
             continue
         mss = (
@@ -1720,12 +1885,14 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
         "liquidity_sweeps_long": sum(long_sweep_flags),
         "liquidity_sweeps_short": sum(short_sweep_flags),
     })
+    if enable_topdown_matrix:
+        diagnostics["topdown_entry_matrix"] = {k: v for k, v in topdown_matrix.items()}
     return signals, dict(diagnostics)
 
 
 def simulate(candles: list[dict], signals: list[dict], start: int, end: int,
              fee_bps: float = 5.0, slippage_bps: float = 2.0,
-             max_hold: int = 288) -> list[dict]:
+             max_hold: int = 288, min_rr: float = 1.5) -> list[dict]:
     """One-position simulator: signal at close, next-open entry, stop-first tie."""
     by_index = {}
     for signal in sorted(signals, key=lambda x: (-float(x["planned_rr"]), x["signal_index"])):
@@ -1748,7 +1915,7 @@ def simulate(candles: list[dict], signals: list[dict], start: int, end: int,
         stop, target = float(signal["stop"]), float(signal["target"])
         risk = entry - stop if side == "LONG" else stop - entry
         reward = target - entry if side == "LONG" else entry - target
-        if risk <= 0 or reward <= 0 or reward / risk < 1.5:
+        if risk <= 0 or reward <= 0 or reward / risk < float(min_rr):
             i += 1
             continue
         exit_price, exit_i, outcome = _v(candles[min(end - 1, entry_i + max_hold)], "c"), min(

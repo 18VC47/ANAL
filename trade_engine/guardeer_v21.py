@@ -1344,6 +1344,8 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                 })
 
         touch15 = bisect_right(
+            [int(x["t"]) for x in candles15], int(candles5[touch_index]["t"])
+        ) - 1  # exclude the 15m candle containing the POI tap from post-touch pivots
         if touch15 < 0:
             continue
         mss = (

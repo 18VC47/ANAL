@@ -1,0 +1,38 @@
+name: Guardeer V3 Research Plan Checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/guardeer-v3-ema-volume-ablation]
+    paths:
+      - 'trade_engine/GUARDEER_V3_RESEARCH_PLAN.md'
+      - '.github/workflows/guardeer-v3-research-plan.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  plan-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate research-plan safety gates
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("trade_engine/GUARDEER_V3_RESEARCH_PLAN.md")
+          text = p.read_text(encoding="utf-8")
+          required = [
+              "EMA25/EMA50", "taker-buy", "60/20/20",
+              "validation and test", "NO_TRAIN_EDGE",
+              "does not imply strategy profitability",
+              "must not activate live alerts",
+          ]
+          missing = [item for item in required if item not in text]
+          if missing:
+              raise SystemExit(f"Missing research safeguards: {missing}")
+          print("Research plan and safeguards verified.")
+          PY

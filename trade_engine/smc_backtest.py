@@ -17,17 +17,41 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS)
     parser.add_argument("--max-candles", type=int, default=MAX_CANDLES)
+    parser.add_argument("--interval", choices=("5m", "15m"),
+                        default=os.getenv("SMC_INTERVAL", "15m"))
     parser.add_argument("--output-dir", default="reports")
+    parser.add_argument(
+        "--source", choices=("auto", "api", "archive"),
+        default=os.getenv("SMC_DATA_SOURCE", "auto"),
+        help="Historical data source; use archive for reproducible long backtests.",
+    )
     args = parser.parse_args()
 
-    candles = fetch_history("15m", args.days, max_candles=args.max_candles)
-    if len(candles) < 12000:
+    interval_minutes = int(args.interval[:-1])
+    candles_per_day = 1440 // interval_minutes
+    candles = fetch_history(
+        args.interval, args.days, max_candles=args.max_candles, source=args.source
+    )
+    minimum_candles = max(12000, int(args.days * candles_per_day * 0.97))
+    if len(candles) < minimum_candles:
         raise RuntimeError(
-            f"Only {len(candles)} completed 15m candles fetched; "
-            "need at least 12000 for HTF bias and chronological tests."
+            f"Only {len(candles)} completed {args.interval} candles fetched from {args.source}; "
+            f"need at least {minimum_candles} for a reliable {args.days}-day test."
         )
 
+    interval_ms = interval_minutes * 60 * 1000
+    gaps = sum(
+        1 for left, right in zip(candles, candles[1:])
+        if int(right["t"]) - int(left["t"]) != interval_ms
+    )
+    print(
+        f"Loaded {len(candles)} completed {args.interval} candles using source={args.source}; "
+        f"detected {gaps} interval gaps."
+    )
     report = run_backtest(candles)
+    report["data_source_requested"] = args.source
+    report["interval_gaps"] = gaps
+    report[f"{args.interval}_interval_gaps"] = gaps
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     report_path = out_dir / "smc_backtest.json"
@@ -49,6 +73,14 @@ def main():
         "liquidity_source", "bias", "entry_mode", "entry_time", "exit_time",
         "external_sweep_index", "external_pool", "external_pool_level",
         "mss_index", "mss_swing_index", "block_source_start_index",
+        "htf_poi_type", "htf_poi_created_index", "htf_poi_source_index",
+        "htf_poi_touch_index", "ltf_mss_index", "ltf_mss_swing_index",
+        "ltf_fvg_created_index", "idm_index", "idm_level", "sweep_index",
+        "zone_created_index", "zone_source_index",
+        "direction_reversed", "direction_reversed_from",
+        "daily_narrative_side", "narrative_aligned", "parent_timeframe_context_aligned",
+        "hierarchical_context_state", "hierarchy_countertrend_frames",
+        "fractal_trend_signature", "ote_aligned",
         "entry", "stop", "target", "exit", "outcome", "gross_r", "net_r",
         "entry_rr", "net_return_pct",
     ]
@@ -69,6 +101,17 @@ def main():
         writer.writeheader()
         writer.writerows(pd_filtered_trades)
 
+    reverse_trades = [
+        trade
+        for segment_trades in report["direction_reversal_diagnostic"]["trades"].values()
+        for trade in segment_trades
+    ]
+    reverse_csv_path = out_dir / "smc_reversed_trades.csv"
+    with reverse_csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(reverse_trades)
+
     def brief(stats):
         keys = (
             "trades", "wins", "losses", "win_rate_pct", "profit_factor",
@@ -78,6 +121,8 @@ def main():
 
     print("SMC_BACKTEST_SUMMARY=" + json.dumps({
         "engine": report["engine"],
+        "timeframe": report["timeframe"],
+        "direction_reversal_diagnostic": report["direction_reversal_diagnostic"]["segments"],
         "candles": report["candles"],
         "signals": report["signals"],
         "selected_portfolio_signals": report["selected_portfolio_signals"],
@@ -101,6 +146,8 @@ def main():
             for module, data in report["strategies"].items()
         },
         "pd_filtered_segments": report["pd_filtered_segments"],
+        "direction_reversal_test": report["direction_reversal_diagnostic"]["segments"]["test"],
+        "reverse_trades_csv": str(reverse_csv_path),
         "pd_filtered_fee_sensitivity_test_segment": report["pd_filtered_fee_sensitivity_test_segment"],
         "fee_sensitivity_test_segment": report["fee_sensitivity_test_segment"],
         "fill_audit": {

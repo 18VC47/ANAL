@@ -1,18 +1,127 @@
 """Public Binance candle retrieval. No trading/account endpoints are used."""
-import json, time, urllib.parse, urllib.request
-from datetime import datetime, timezone
+import csv
+import io
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from datetime import datetime, timedelta, timezone
 from config import BASE_URL, SYMBOL
+
+ARCHIVE_BASE = "https://data.binance.vision/data/spot"
 
 
 def _get(url, timeout=25):
-    req = urllib.request.Request(url, headers={'User-Agent': 'ChartLab-Research/2.0'})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read().decode('utf-8'))
+    request = urllib.request.Request(
+        url, headers={'User-Agent': 'ChartLab-Research/2.1'}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _timestamp_ms(value):
+    """Binance spot archives switched to microsecond timestamps from 2025-01-01."""
+    stamp = int(value)
+    return stamp // 1000 if stamp >= 100_000_000_000_000 else stamp
 
 
 def _normalise(rows):
-    return [{'t': int(r[0]), 'o': float(r[1]), 'h': float(r[2]), 'l': float(r[3]),
-             'c': float(r[4]), 'v': float(r[5]), 'close_t': int(r[6])} for r in rows]
+    return [{
+        't': _timestamp_ms(r[0]), 'o': float(r[1]), 'h': float(r[2]),
+        'l': float(r[3]), 'c': float(r[4]), 'v': float(r[5]),
+        'close_t': _timestamp_ms(r[6]),
+    } for r in rows]
+
+
+def _archive_url(interval, year, month, day=None):
+    symbol = SYMBOL.upper()
+    if day is None:
+        filename = f"{symbol}-{interval}-{year:04d}-{month:02d}.zip"
+        return f"{ARCHIVE_BASE}/monthly/klines/{symbol}/{interval}/{filename}"
+    filename = f"{symbol}-{interval}-{year:04d}-{month:02d}-{day:02d}.zip"
+    return f"{ARCHIVE_BASE}/daily/klines/{symbol}/{interval}/{filename}"
+
+
+def _download_archive_rows(url, timeout=60):
+    request = urllib.request.Request(
+        url, headers={'User-Agent': 'ChartLab-Research/2.1'}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        payload = response.read()
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        csv_names = [name for name in archive.namelist() if name.lower().endswith(".csv")]
+        if not csv_names:
+            raise RuntimeError(f"No CSV found inside Binance archive: {url}")
+        rows = []
+        with archive.open(csv_names[0]) as raw:
+            reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8"))
+            for row in reader:
+                if len(row) < 7:
+                    continue
+                try:
+                    rows.append({
+                        't': _timestamp_ms(row[0]),
+                        'o': float(row[1]), 'h': float(row[2]),
+                        'l': float(row[3]), 'c': float(row[4]),
+                        'v': float(row[5]), 'close_t': _timestamp_ms(row[6]),
+                    })
+                except (TypeError, ValueError):
+                    # Skip an optional CSV header row, not malformed numeric candles.
+                    if row and row[0].strip().lower() in ("open_time", "open time"):
+                        continue
+                    raise RuntimeError(f"Malformed kline row in Binance archive: {url}")
+    return rows
+
+
+def _fetch_archive_history(interval, days, max_candles, end_ms=None):
+    """Download complete monthly archives plus daily archives for the current month."""
+    end = int(end_ms if end_ms is not None else time.time() * 1000)
+    start = end - int(days) * 86400 * 1000
+    current = datetime.fromtimestamp(end / 1000, timezone.utc)
+    first_month = datetime.fromtimestamp(start / 1000, timezone.utc).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    current_month = current.replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+
+    all_rows = []
+    month = first_month
+    while (month.year, month.month) < (current_month.year, current_month.month):
+        url = _archive_url(interval, month.year, month.month)
+        all_rows.extend(_download_archive_rows(url))
+        if month.month == 12:
+            month = month.replace(year=month.year + 1, month=1)
+        else:
+            month = month.replace(month=month.month + 1)
+
+    # A monthly archive for the current month is not published until the month is
+    # complete. Binance publishes daily files the following day, so use completed
+    # daily files through yesterday and deliberately exclude today's partial file.
+    day = current_month.date()
+    yesterday = current.date() - timedelta(days=1)
+    while day <= yesterday:
+        url = _archive_url(interval, day.year, day.month, day.day)
+        try:
+            all_rows.extend(_download_archive_rows(url))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise RuntimeError(
+                    f"Expected completed Binance daily archive is not available yet: {url}"
+                ) from exc
+            raise
+        day += timedelta(days=1)
+
+    unique = {
+        row['t']: row for row in all_rows
+        if row['t'] >= start and row['close_t'] <= end
+    }
+    candles = [unique[key] for key in sorted(unique)]
+    if not candles:
+        raise RuntimeError("Binance public archives returned no candles for the requested range")
+    return candles[:max_candles]
 
 
 def fetch_recent(interval, limit=1000):
@@ -22,25 +131,44 @@ def fetch_recent(interval, limit=1000):
     return [x for x in rows if x['close_t'] <= now]
 
 
-def fetch_history(interval, days=120, max_candles=30000):
-    """Paginate backwards from now; returns only completed candles, oldest first."""
+def fetch_history(interval, days=120, max_candles=30000, source="auto"):
+    """Fetch completed candles from Binance API or official public ZIP archives.
+
+    source='archive' is recommended for reproducible long backtests. In auto mode,
+    an API 418/429 rate limit falls back to the archive dataset.
+    """
+    if source not in ("auto", "api", "archive"):
+        raise ValueError("source must be one of: auto, api, archive")
+    if source == "archive":
+        return _fetch_archive_history(interval, days, max_candles)
+
     end = int(time.time() * 1000)
     start = end - days * 86400 * 1000
     all_rows, cursor = [], start
-    while cursor < end and len(all_rows) < max_candles:
-        params = urllib.parse.urlencode({'symbol': SYMBOL, 'interval': interval, 'limit': 1000,
-                                         'startTime': cursor, 'endTime': end})
-        batch = _normalise(_get(BASE_URL + '?' + params))
-        if not batch:
-            break
-        all_rows.extend(batch)
-        next_cursor = batch[-1]['close_t'] + 1
-        if next_cursor <= cursor:
-            break
-        cursor = next_cursor
-        if len(batch) < 1000:
-            break
-        time.sleep(0.08)
+    try:
+        while cursor < end and len(all_rows) < max_candles:
+            params = urllib.parse.urlencode({'symbol': SYMBOL, 'interval': interval, 'limit': 1000,
+                                             'startTime': cursor, 'endTime': end})
+            batch = _normalise(_get(BASE_URL + '?' + params))
+            if not batch:
+                break
+            all_rows.extend(batch)
+            next_cursor = batch[-1]['close_t'] + 1
+            if next_cursor <= cursor:
+                break
+            cursor = next_cursor
+            if len(batch) < 1000:
+                break
+            time.sleep(0.08)
+    except urllib.error.HTTPError as exc:
+        if source == "auto" and exc.code in (418, 429):
+            print(
+                f"Binance API returned HTTP {exc.code}; falling back to official "
+                "data.binance.vision historical archives."
+            )
+            return _fetch_archive_history(interval, days, max_candles, end_ms=end)
+        raise
+
     now = int(time.time() * 1000)
     unique = {x['t']: x for x in all_rows if x['t'] >= start and x['close_t'] <= now}
     return [unique[k] for k in sorted(unique)][:max_candles]

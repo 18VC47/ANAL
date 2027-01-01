@@ -3,12 +3,14 @@ name: ChartLab Guardeer SMC Research
 on:
   workflow_dispatch:
   push:
-    branches: [main, research/guardeer-lecture-rules]
+    branches: [main, research/guardeer-lecture-rules, research/guardeer-v3-ema-volume-ablation]
     paths:
       - 'trade_engine/smc_engine.py'
       - 'trade_engine/smc_backtest.py'
+      - 'trade_engine/market_data.py'
       - 'trade_engine/SMC_RULEBOOK.md'
       - 'tests/test_smc_engine.py'
+      - 'tests/test_market_data.py'
       - 'tests/test_delta_futures_backtest.py'
       - 'trade_engine/delta_futures_backtest.py'
       - '.github/workflows/smc-research.yml'
@@ -17,8 +19,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: chartlab-smc-research
-  cancel-in-progress: false
+  # Isolate branch runs so a stale long 5m research job cannot block a newer
+  # corrected run. A new commit on the same branch supersedes its queued run.
+  group: chartlab-smc-research-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test-and-backtest:
@@ -41,12 +45,19 @@ jobs:
       - name: Run complete test suite
         run: python -m pytest -q
 
-      - name: Run 2-year BTCUSDT SMC research backtest
+      - name: Run 2-year BTCUSDT 15m baseline
         working-directory: trade_engine
         env:
           SMC_HISTORY_DAYS: '730'
           SMC_MAX_CANDLES: '80000'
-        run: python smc_backtest.py --days 730 --max-candles 80000 --output-dir reports
+        run: python smc_backtest.py --interval 15m --days 730 --max-candles 80000 --source archive --output-dir reports/15m
+
+      - name: Run 2-year BTCUSDT 5m execution refinement
+        working-directory: trade_engine
+        env:
+          SMC_HISTORY_DAYS: '730'
+          SMC_MAX_CANDLES: '220000'
+        run: python smc_backtest.py --interval 5m --days 730 --max-candles 220000 --source archive --output-dir reports/5m
 
       - name: Upload SMC research reports
         if: always()
@@ -54,9 +65,7 @@ jobs:
         with:
           name: chartlab-guardeer-smc-research
           path: |
-            trade_engine/reports/smc_backtest.json
-            trade_engine/reports/smc_trades.csv
-            trade_engine/reports/smc_strategy_trades.csv
-            trade_engine/reports/smc_pd_filtered_trades.csv
+            trade_engine/reports/15m/**
+            trade_engine/reports/5m/**
           if-no-files-found: warn
           retention-days: 30

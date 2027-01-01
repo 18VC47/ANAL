@@ -100,36 +100,86 @@ def _trend_from_swings(highs, lows):
 
 
 def _classify_structure_break(trend, close, latest_high=None, latest_low=None,
-                                protected_high=None, protected_low=None):
-    """Classify breaks with protected ITH/ITL references for CHoCH."""
+                                protected_high=None, protected_low=None,
+                                bar_high=None, bar_low=None, pending_breaks=None):
+    """Classify body-close BOS/CHoCH; a rejected wick becomes the next close threshold."""
+    pending = pending_breaks if pending_breaks is not None else {}
+
+    def confirmed(reference, kind, side, reference_kind, protected):
+        if reference is None:
+            return None
+        swing_index = int(reference["index"])
+        key = (kind, swing_index)
+        price = float(reference["price"])
+        direction_up = side == "LONG"
+        existing = pending.get(key)
+
+        if existing is not None:
+            wick_level = float(existing["wick_level"])
+            # A new bar must body-close beyond the prior sweep wick. If this
+            # bar extends the wick but does not close through the old extreme,
+            # move the confirmation threshold to the new extreme.
+            crossed = close > wick_level if direction_up else close < wick_level
+            if crossed:
+                pending.pop(key, None)
+                return {
+                    "kind": kind, "side": side, "level": wick_level,
+                    "swing_index": swing_index,
+                    "reference_kind": reference_kind, "protected": protected,
+                    "wick_confirmed": True,
+                }
+            if direction_up and bar_high is not None and float(bar_high) > wick_level:
+                existing["wick_level"] = float(bar_high)
+            elif not direction_up and bar_low is not None and float(bar_low) < wick_level:
+                existing["wick_level"] = float(bar_low)
+            return None
+
+        crossed = close > price if direction_up else close < price
+        if crossed:
+            return {
+                "kind": kind, "side": side, "level": price,
+                "swing_index": swing_index,
+                "reference_kind": reference_kind, "protected": protected,
+                "wick_confirmed": False,
+            }
+
+        # A wick through the swing without a body close does not confirm the
+        # break. The next confirmation must close beyond this wick extreme.
+        swept = (
+            bar_high is not None and float(bar_high) > price
+            if direction_up
+            else bar_low is not None and float(bar_low) < price
+        )
+        if swept:
+            pending[key] = {
+                "wick_level": float(bar_high if direction_up else bar_low),
+                "sweep_index": None,
+                "swing_index": swing_index,
+            }
+        return None
+
     if trend == "BULLISH":
-        if protected_low and close < protected_low["price"]:
-            return {"kind": "CHOCH_DOWN", "side": "SHORT",
-                    "level": protected_low["price"], "swing_index": protected_low["index"],
-                    "reference_kind": "ITL", "protected": True}
-        if latest_high and close > latest_high["price"]:
-            return {"kind": "BOS_UP", "side": "LONG",
-                    "level": latest_high["price"], "swing_index": latest_high["index"],
-                    "reference_kind": "STH", "protected": False}
+        event = confirmed(protected_low, "CHOCH_DOWN", "SHORT", "ITL", True)
+        if event:
+            return event
+        event = confirmed(latest_high, "BOS_UP", "LONG", "STH", False)
+        if event:
+            return event
     elif trend == "BEARISH":
-        if protected_high and close > protected_high["price"]:
-            return {"kind": "CHOCH_UP", "side": "LONG",
-                    "level": protected_high["price"], "swing_index": protected_high["index"],
-                    "reference_kind": "ITH", "protected": True}
-        if latest_low and close < latest_low["price"]:
-            return {"kind": "BOS_DOWN", "side": "SHORT",
-                    "level": latest_low["price"], "swing_index": latest_low["index"],
-                    "reference_kind": "STL", "protected": False}
+        event = confirmed(protected_high, "CHOCH_UP", "LONG", "ITH", True)
+        if event:
+            return event
+        event = confirmed(latest_low, "BOS_DOWN", "SHORT", "STL", False)
+        if event:
+            return event
     else:
         # Bootstrap BOS labels while the intermediate hierarchy is forming.
-        if latest_high and close > latest_high["price"]:
-            return {"kind": "BOS_UP", "side": "LONG",
-                    "level": latest_high["price"], "swing_index": latest_high["index"],
-                    "reference_kind": "STH", "protected": False}
-        if latest_low and close < latest_low["price"]:
-            return {"kind": "BOS_DOWN", "side": "SHORT",
-                    "level": latest_low["price"], "swing_index": latest_low["index"],
-                    "reference_kind": "STL", "protected": False}
+        event = confirmed(latest_high, "BOS_UP", "LONG", "STH", False)
+        if event:
+            return event
+        event = confirmed(latest_low, "BOS_DOWN", "SHORT", "STL", False)
+        if event:
+            return event
     return None
 
 
@@ -150,6 +200,7 @@ def map_structure(candles):
     latest_ith = latest_itl = None
     awaiting_idm = None
     last_break_direction = None
+    pending_breaks = {}
 
     for i, bar in enumerate(candles):
         active_highs.extend(high_at.get(i, []))
@@ -165,6 +216,8 @@ def map_structure(candles):
             latest_low=active_lows[-1] if active_lows else None,
             protected_high=latest_ith,
             protected_low=latest_itl,
+            bar_high=_v(bar, "h"), bar_low=_v(bar, "l"),
+            pending_breaks=pending_breaks,
         )
         if candidate:
             event_key = (candidate["kind"], candidate["swing_index"])
@@ -244,7 +297,7 @@ def _overlap(a, b):
     return (low, high) if low < high else None
 
 
-def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
+def detect_order_blocks_filtered(candles, structure=None, fvg_zones=None, atr_period=14):
     """Displacement-origin OB; AOB candidate retained when FVG confluence is absent."""
     structure = structure or map_structure(candles)
     fvg_zones = fvg_zones if fvg_zones is not None else detect_fvgs(candles)
@@ -281,6 +334,124 @@ def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
             "low": ob["low"], "high": ob["high"], "mid": (ob["low"] + ob["high"]) / 2,
             "created_index": i, "source_index": j, "structure_event": event["kind"],
             "fvg_confluence": bool(related), "fvg_zones": related,
+        })
+    return zones
+
+
+def detect_order_blocks(candles, structure=None, fvg_zones=None, atr_period=14):
+    """Source-faithful opposing-candle OB/AOB after a confirmed BOS/CHoCH.
+
+    Unlike the old filtered detector, this does not impose an invented
+    5-bar lookback, 0.55 body/range threshold or 1x ATR displacement filter.
+    The structural break is the confirmation event. Inside bars are grouped
+    with their mother candle; adjacent opposing candles form one block.
+    """
+    structure = structure or map_structure(candles)
+    fvg_zones = fvg_zones if fvg_zones is not None else detect_fvgs(candles)
+    units = _compress_inside_bars(candles)
+    unit_ends = [int(unit["end_index"]) for unit in units]
+    fvg_at = defaultdict(list)
+    for zone in fvg_zones:
+        fvg_at[int(zone["created_index"])].append(zone)
+
+    zones = []
+    seen = set()
+    for event in structure["events"]:
+        kind = event.get("kind")
+        if kind not in ("BOS_UP", "BOS_DOWN", "CHOCH_UP", "CHOCH_DOWN"):
+            continue
+        event_index = int(event["index"])
+        side = "LONG" if kind.endswith("_UP") else "SHORT"
+
+        # Find the latest opposing candle group to the left of the confirmed
+        # structure break; the POI becomes actionable only at event_index.
+        position = bisect_right(unit_ends, event_index) - 1
+        # If the CHoCH candle is an inside bar, it belongs to the existing
+        # mother-candle group (Lecture 7); otherwise exclude the event candle
+        # itself from the opposing source search.
+        if position >= 0 and int(units[position]["start_index"]) == event_index:
+            position -= 1
+        opposing_position = None
+        while position >= 0:
+            unit = units[position]
+            is_opposing = (
+                float(unit["c"]) < float(unit["o"])
+                if side == "LONG"
+                else float(unit["c"]) > float(unit["o"])
+            )
+            if is_opposing:
+                opposing_position = position
+                break
+            position -= 1
+        if opposing_position is None:
+            continue
+
+        group_positions = [opposing_position]
+        group_cursor = opposing_position - 1
+        while group_cursor >= 0:
+            unit = units[group_cursor]
+            is_opposing = (
+                float(unit["c"]) < float(unit["o"])
+                if side == "LONG"
+                else float(unit["c"]) > float(unit["o"])
+            )
+            if not is_opposing:
+                break
+            group_positions.insert(0, group_cursor)
+            group_cursor -= 1
+
+        group = [units[p] for p in group_positions]
+        low = min(float(unit["l"]) for unit in group)
+        high = max(float(unit["h"]) for unit in group)
+        source_start = int(group[0]["start_index"])
+        source_end = int(group[-1]["end_index"])
+        if high <= low:
+            continue
+
+        related = []
+        for candle_index in range(source_start, event_index + 1):
+            for fvg in fvg_at.get(candle_index, []):
+                if fvg["side"] == side and _overlap(
+                    {"low": low, "high": high}, fvg
+                ):
+                    related.append(fvg)
+
+        # Lecture 7 distinguishes an unmitigated FVG/OB wick overlap from an
+        # already-filled FVG. Refine entries only while the FVG remains fresh.
+        active_related = [
+            fvg for fvg in related
+            if _zone_fresh_through(candles, fvg, side, event_index - 1)
+        ]
+        if active_related:
+            refined_fvg = max(active_related, key=lambda x: int(x["created_index"]))
+            entry_overlap = _overlap({"low": low, "high": high}, refined_fvg)
+            entry_low, entry_high = entry_overlap
+            fvg_state = "UNMITIGATED_OVERLAP"
+        else:
+            entry_low, entry_high = low, high
+            fvg_state = "MITIGATED_OR_ABSENT" if related else "ABSENT"
+
+        key = (side, event_index, source_start, source_end)
+        if key in seen:
+            continue
+        seen.add(key)
+        zones.append({
+            "kind": "OB" if related else "AOB",
+            "side": side, "low": low, "high": high,
+            "block_mid": (low + high) / 2,
+            "entry_low": entry_low, "entry_high": entry_high,
+            "mid": (entry_low + entry_high) / 2,
+            "created_index": event_index,
+            "available_index": event_index,
+            "source_index": source_start,
+            "source_end_index": source_end,
+            "source_indices": list(range(source_start, source_end + 1)),
+            "structure_event": kind,
+            "fvg_confluence": bool(related),
+            "fvg_active_overlap": bool(active_related),
+            "fvg_state": fvg_state,
+            "fvg_zones": related,
+            "rule_status": "LAST_OPPOSING_GROUP_BEFORE_CONFIRMED_STRUCTURE_BREAK",
         })
     return zones
 
@@ -582,6 +753,64 @@ def _daily_direction(daily, i):
     return _price_path_direction(bar)
 
 
+def _developing_period_series(candles, timeframe):
+    """Causal OHLC/time-path snapshots for the currently forming UTC period.
+
+    Completed-period aggregation is useful for confirmed HTF structure, but
+    the Lecture 9 open/high/low/close narrative evolves inside the current
+    daily, weekly and monthly candle. This series only uses bars available
+    up to each execution candle; it never reads the eventual period close.
+    """
+    if timeframe not in ("1d", "1w", "1mo"):
+        raise ValueError(f"Unsupported developing timeframe: {timeframe}")
+    result = []
+    current_key = None
+    current = None
+    previous = None
+
+    for candle in candles:
+        key = _period_start(int(candle["t"]), timeframe)
+        bar_time = int(candle["t"])
+        high_time = int(candle.get("high_t", bar_time))
+        low_time = int(candle.get("low_t", bar_time))
+        if key != current_key:
+            if current is not None:
+                previous = dict(current)
+            current_key = key
+            current = {
+                "t": key, "period_start": key,
+                "o": _v(candle, "o"), "h": _v(candle, "h"),
+                "l": _v(candle, "l"), "c": _v(candle, "c"),
+                "v": float(candle.get("v") or 0),
+                "close_t": int(candle["close_t"]),
+                "high_t": high_time, "low_t": low_time,
+            }
+        else:
+            high = _v(candle, "h")
+            low = _v(candle, "l")
+            if high > current["h"]:
+                current["h"], current["high_t"] = high, high_time
+            if low < current["l"]:
+                current["l"], current["low_t"] = low, low_time
+            current["c"] = _v(candle, "c")
+            current["v"] += float(candle.get("v") or 0)
+            current["close_t"] = int(candle["close_t"])
+
+        snapshot = dict(current)
+        if timeframe == "1d" and previous is not None:
+            direction, pattern = _daily_direction([previous, snapshot], 1)
+        else:
+            direction, pattern = _price_path_direction(snapshot)
+        result.append({
+            **snapshot,
+            "direction": direction,
+            "pattern": pattern,
+            "previous_high": previous["h"] if previous is not None else None,
+            "previous_low": previous["l"] if previous is not None else None,
+        })
+    return result
+
+
 
 def _index_daily_zone_first_touches(daily, zones):
     """Precompute each daily PDA's first post-creation touch once (linear per zone)."""
@@ -597,6 +826,60 @@ def _index_daily_zone_first_touches(daily, zones):
                 break
         indexed.append((zone, first_touch))
     return indexed
+
+
+def _hierarchical_context_tags(parent_bias, frame_trends, daily_narrative_side):
+    """Describe parent/child timeframe alignment without treating frames as equal votes.
+
+    The lecture describes higher-timeframe bias as the parent context. Lower-timeframe
+    counter-trend structure is recorded as a possible pullback/liquidity-building phase,
+    not as an automatic reversal of the parent direction.
+    """
+    child_labels = ("1h", "30m", "15m", "5m")
+    expected = parent_bias if parent_bias in ("BULLISH", "BEARISH") else None
+    opposite = "BEARISH" if expected == "BULLISH" else "BULLISH"
+    child_trends = {
+        label: frame_trends.get(label)
+        for label in child_labels
+        if frame_trends.get(label) in ("BULLISH", "BEARISH", "NEUTRAL")
+    }
+    countertrend = [label for label, trend in child_trends.items() if trend == opposite]
+    aligned = [label for label, trend in child_trends.items() if trend == expected]
+
+    h4_trend = frame_trends.get("4h")
+    if expected is None:
+        parent_aligned = False
+        state = "NO_DIRECTIONAL_PARENT"
+    elif daily_narrative_side != expected:
+        parent_aligned = False
+        state = "DAILY_NARRATIVE_CONFLICT"
+    elif h4_trend not in (None, "UNAVAILABLE", "NEUTRAL", expected):
+        parent_aligned = False
+        state = "4H_STRUCTURE_CONFLICT"
+    else:
+        parent_aligned = True
+        if countertrend:
+            state = "PARENT_ALIGNED_LTF_COUNTERTREND"
+        elif aligned:
+            state = "PARENT_ALIGNED_LTF_ALIGNED"
+        else:
+            state = "PARENT_ALIGNED_LTF_NEUTRAL_OR_UNAVAILABLE"
+
+    signature_order = ("1mo", "1w", "1d", "4h", "1h", "30m", "15m", "5m")
+    signature = "|".join(
+        f"{label}:{frame_trends[label]}"
+        for label in signature_order
+        if frame_trends.get(label) in ("BULLISH", "BEARISH", "NEUTRAL")
+    )
+    return {
+        "hierarchy_parent_bias": expected or "NEUTRAL",
+        "parent_timeframe_context_aligned": parent_aligned,
+        "hierarchical_context_state": state,
+        "hierarchy_countertrend_frames": "|".join(countertrend),
+        "hierarchy_aligned_frames": "|".join(aligned),
+        "hierarchy_lower_frames_available": len(child_trends),
+        "timeframe_hierarchy_signature": signature,
+    }
 
 
 def _daily_narrative_destination(daily, daily_index, side, structure, indexed_zones):
@@ -617,6 +900,11 @@ def _daily_narrative_destination(daily, daily_index, side, structure, indexed_zo
     for zone, first_touch in indexed_zones:
         created = int(zone["created_index"])
         if created > daily_index or (first_touch is not None and first_touch <= daily_index):
+            continue
+        # A zone already traded during the current (possibly developing) day
+        # is no longer an untouched destination.
+        current_bar = daily[daily_index]
+        if _v(current_bar, "l") <= float(zone["high"]) and _v(current_bar, "h") >= float(zone["low"]):
             continue
         if side == "LONG":
             if float(zone["low"]) <= close:
@@ -657,6 +945,11 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
     daily_fvgs = detect_fvgs(daily) if len(daily) >= 5 else []
     daily_obs = detect_order_blocks(daily, daily_structure, daily_fvgs) if len(daily) >= 20 else []
     daily_zone_states = _index_daily_zone_first_touches(daily, daily_fvgs + daily_obs)
+    developing = {
+        "1d": _developing_period_series(candles, "1d"),
+        "1w": _developing_period_series(candles, "1w"),
+        "1mo": _developing_period_series(candles, "1mo"),
+    }
     daily_narratives = {}
     for daily_index in range(len(daily)):
         daily_direction, daily_reason = _daily_direction(daily, daily_index)
@@ -714,36 +1007,79 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
                              "fractal_alignment_score": 0, "fractal_frames_available": 0})
             continue
 
-        md, monthly_pattern = _price_path_direction(monthly[mi])
-        wd, weekly_pattern = _price_path_direction(weekly[wi])
-        daily_story = daily_narratives[di]
-        dd, daily_reason = (1 if daily_story["side"] == "BULLISH" else
-                            -1 if daily_story["side"] == "BEARISH" else 0), daily_story["reason"]
+        # Keep the completed-period reading as a diagnostic, but base active
+        # bias on the developing M/W/D candle visible at this exact bar close.
+        # This prevents the intraday engine from trading yesterday's daily
+        # narrative or last week's/month's candle as if it were current.
+        current_day = developing["1d"][i]
+        current_week = developing["1w"][i]
+        current_month = developing["1mo"][i]
+        md, monthly_pattern = int(current_month["direction"]), current_month["pattern"]
+        wd, weekly_pattern = int(current_week["direction"]), current_week["pattern"]
+        dd, daily_reason = int(current_day["direction"]), current_day["pattern"]
+        daily_side = "BULLISH" if dd > 0 else "BEARISH" if dd < 0 else "NEUTRAL"
         score = 2 * md + 2 * wd + dd
         bias = "BULLISH" if score >= 2 else "BEARISH" if score <= -2 else "NEUTRAL"
 
-        sample = daily[max(0, di - 19):di + 1]
-        range_high = max(_v(x, "h") for x in sample)
-        range_low = min(_v(x, "l") for x in sample)
+        completed_monthly_direction, completed_monthly_pattern = _price_path_direction(monthly[mi])
+        completed_weekly_direction, completed_weekly_pattern = _price_path_direction(weekly[wi])
+        completed_daily_story = daily_narratives[di]
+        completed_daily_direction = (
+            1 if completed_daily_story["side"] == "BULLISH"
+            else -1 if completed_daily_story["side"] == "BEARISH" else 0
+        )
+        completed_score = (
+            2 * completed_monthly_direction
+            + 2 * completed_weekly_direction
+            + completed_daily_direction
+        )
+        completed_bias = (
+            "BULLISH" if completed_score >= 2
+            else "BEARISH" if completed_score <= -2 else "NEUTRAL"
+        )
+
+        current_day_is_completed = int(daily[di]["t"]) == int(current_day["period_start"])
+        if current_day_is_completed:
+            destination = completed_daily_story["destination"]
+            range_sample = daily[max(0, di - 19):di + 1]
+            previous_day_high = _v(daily[di - 1], "h") if di > 0 else current_day["h"]
+            previous_day_low = _v(daily[di - 1], "l") if di > 0 else current_day["l"]
+        else:
+            # Destination search is precomputed once per completed day. Reuse it
+            # only when its direction still matches the developing daily story;
+            # otherwise do not carry a stale opposite-side target forward.
+            destination = (
+                completed_daily_story["destination"]
+                if completed_daily_story["side"] == daily_side
+                else {"kind": None, "level": None, "zone": None}
+            )
+            range_sample = daily[max(0, di - 18):di + 1] + [current_day]
+            previous_day_high = current_day["previous_high"]
+            previous_day_low = current_day["previous_low"]
+        range_high = max(_v(x, "h") for x in range_sample)
+        range_low = min(_v(x, "l") for x in range_sample)
         eq = (range_high + range_low) / 2
         close = _v(c, "c")
         location = "DISCOUNT" if close < eq else "PREMIUM" if close > eq else "EQUILIBRIUM"
         h4_trend = h4_structure["snapshots"][hi]["trend"] if h4_structure else "NEUTRAL"
 
-        frame_trends = {}
+        # Retain the complete timeframe hierarchy for context. The weighted score below
+        # remains a diagnostic ablation only; it does not let lower frames overrule parents.
+        frame_trends = {
+            label: trends[i]
+            for label, trends in fractal_trend_series.items()
+            if trends[i] is not None
+        }
         fractal_score = 0
         frame_count = 0
         for label, weight in weights.items():
-            trends = fractal_trend_series.get(label)
-            trend = trends[i] if trends is not None else None
+            trend = frame_trends.get(label)
             if trend is None:
                 continue
-            frame_trends[label] = trend
             frame_count += 1
             fractal_score += weight * (1 if trend == "BULLISH" else -1 if trend == "BEARISH" else 0)
 
-        daily_side = daily_story["side"]
-        destination = daily_story["destination"]
+        hierarchy = _hierarchical_context_tags(bias, frame_trends, daily_side)
         dr_width = max(0.0, range_high - range_low)
         long_ote_low = range_high - 0.79 * dr_width
         long_ote_high = range_high - 0.618 * dr_width
@@ -751,23 +1087,35 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
         short_ote_high = range_low + 0.79 * dr_width
 
         contexts.append({
-            "bias": bias, "score": score, "monthly_direction": md,
-            "weekly_direction": wd, "daily_direction": dd, "daily_reason": daily_reason,
+            "bias": bias, "score": score, "bias_basis": "DEVELOPING_MONTHLY_WEEKLY_DAILY_OHLC",
+            "monthly_direction": md, "weekly_direction": wd,
+            "daily_direction": dd, "daily_reason": daily_reason,
+            "completed_period_bias": completed_bias,
+            "completed_period_score": completed_score,
+            "completed_monthly_direction": completed_monthly_direction,
+            "completed_weekly_direction": completed_weekly_direction,
+            "completed_daily_direction": completed_daily_direction,
+            "completed_monthly_pattern": completed_monthly_pattern,
+            "completed_weekly_pattern": completed_weekly_pattern,
             "daily_narrative_side": daily_side,
             "daily_narrative_destination_type": destination["kind"],
             "daily_narrative_destination_level": destination["level"],
             "daily_narrative_destination_zone": destination["zone"],
-            "monthly_open": _v(monthly[mi], "o"), "weekly_open": _v(weekly[wi], "o"),
-            "daily_open": _v(daily[di], "o"), "monthly_pattern": monthly_pattern,
-            "weekly_pattern": weekly_pattern, "pdh": _v(daily[di], "h"),
-            "pdl": _v(daily[di], "l"), "dealing_range_high": range_high,
+            "monthly_open": _v(current_month, "o"), "weekly_open": _v(current_week, "o"),
+            "daily_open": _v(current_day, "o"), "monthly_pattern": monthly_pattern,
+            "weekly_pattern": weekly_pattern,
+            "pdh": previous_day_high, "pdl": previous_day_low,
+            "dealing_range_high": range_high,
             "dealing_range_low": range_low, "equilibrium": eq,
             "premium_discount": location, "h4_structure": h4_trend,
+            "fractal_trend_1mo": frame_trends.get("1mo", "UNAVAILABLE"),
+            "fractal_trend_1w": frame_trends.get("1w", "UNAVAILABLE"),
             "fractal_trend_1d": frame_trends.get("1d", "UNAVAILABLE"),
             "fractal_trend_4h": frame_trends.get("4h", "UNAVAILABLE"),
             "fractal_trend_1h": frame_trends.get("1h", "UNAVAILABLE"),
             "fractal_trend_30m": frame_trends.get("30m", "UNAVAILABLE"),
             "fractal_trend_15m": frame_trends.get("15m", "UNAVAILABLE"),
+            "fractal_trend_5m": frame_trends.get("5m", "UNAVAILABLE"),
             "fractal_trend_signature": "|".join(
                 f"{label}:{frame_trends[label]}"
                 for label in ("1d", "4h", "1h", "30m", "15m") if label in frame_trends
@@ -776,6 +1124,7 @@ def build_bias_context(candles, base_minutes=None, execution_structure=None):
             "fractal_frames_available": frame_count,
             "fractal_aligned_long": frame_count >= 2 and fractal_score >= 2,
             "fractal_aligned_short": frame_count >= 2 and fractal_score <= -2,
+            **hierarchy,
             "long_ote_proxy_low": long_ote_low, "long_ote_proxy_high": long_ote_high,
             "short_ote_proxy_low": short_ote_low, "short_ote_proxy_high": short_ote_high,
             "ote_proxy_aligned_long": long_ote_low <= close <= long_ote_high,
@@ -1085,11 +1434,90 @@ def _nearest_liquidity_target(candles, structure, context, index, side, entry):
     return max(candidates) if candidates else None
 
 
+def _nearest_parent_liquidity_target(
+    candles, index, side, entry, context,
+    h1, h1_structure, h1_zones,
+    h4, h4_structure, h4_zones,
+):
+    """Target the nearest confirmed 1H/4H swing or fresh opposing HTF POI.
+
+    Execution-time mapping is causal: only fully closed 1H/4H bars and pivots
+    confirmed before the 5m entry decision can contribute. The 5m local pivot
+    target is deliberately not used as the primary target.
+    """
+    if not 0 <= int(index) < len(candles):
+        return None, None
+    decision_time = int(candles[index]["close_t"])
+    h1_idx = bisect_right([int(x["close_t"]) for x in h1], decision_time) - 1
+    h4_idx = bisect_right([int(x["close_t"]) for x in h4], decision_time) - 1
+    candidates = []
+
+    def add(level, source):
+        if level is None:
+            return
+        level = float(level)
+        if side == "LONG" and level > float(entry):
+            candidates.append((level - float(entry), level, source))
+        elif side == "SHORT" and level < float(entry):
+            candidates.append((float(entry) - level, level, source))
+
+    if side == "LONG":
+        if h1_idx >= 0:
+            for pivot in h1_structure.get("short_highs", []):
+                if int(pivot["confirm_index"]) <= h1_idx:
+                    add(pivot["price"], "1H_BSL")
+        if h4_idx >= 0:
+            for pivot in h4_structure.get("short_highs", []):
+                if int(pivot["confirm_index"]) <= h4_idx:
+                    add(pivot["price"], "4H_BSL")
+        for zone in h1_zones:
+            if (zone.get("side") == "SHORT"
+                    and int(zone["created_index"]) <= h1_idx
+                    and float(zone["low"]) > float(entry)
+                    and _zone_fresh_through(h1, zone, "SHORT", h1_idx)):
+                add(zone["low"], "1H_OPPOSING_POI")
+        for zone in h4_zones:
+            if (zone.get("side") == "SHORT"
+                    and int(zone["created_index"]) <= h4_idx
+                    and float(zone["low"]) > float(entry)
+                    and _zone_fresh_through(h4, zone, "SHORT", h4_idx)):
+                add(zone["low"], "4H_OPPOSING_POI")
+    else:
+        if h1_idx >= 0:
+            for pivot in h1_structure.get("short_lows", []):
+                if int(pivot["confirm_index"]) <= h1_idx:
+                    add(pivot["price"], "1H_SSL")
+        if h4_idx >= 0:
+            for pivot in h4_structure.get("short_lows", []):
+                if int(pivot["confirm_index"]) <= h4_idx:
+                    add(pivot["price"], "4H_SSL")
+        for zone in h1_zones:
+            if (zone.get("side") == "LONG"
+                    and int(zone["created_index"]) <= h1_idx
+                    and float(zone["high"]) < float(entry)
+                    and _zone_fresh_through(h1, zone, "LONG", h1_idx)):
+                add(zone["high"], "1H_OPPOSING_POI")
+        for zone in h4_zones:
+            if (zone.get("side") == "LONG"
+                    and int(zone["created_index"]) <= h4_idx
+                    and float(zone["high"]) < float(entry)
+                    and _zone_fresh_through(h4, zone, "LONG", h4_idx)):
+                add(zone["high"], "4H_OPPOSING_POI")
+
+    add(context.get("daily_narrative_destination_level"), "DAILY_NARRATIVE")
+    if candidates:
+        _, level, source = min(candidates, key=lambda item: (item[0], item[2]))
+        return level, source
+    return None, None
+
+
+
 
 def _signal_context_tags(context, side):
     """Compact, auditable Lecture 10/11 context tags attached to every signal."""
     is_long = side == "LONG"
     expected = "BULLISH" if is_long else "BEARISH"
+    parent_aligned = context.get("parent_timeframe_context_aligned", False)
     return {
         "daily_narrative_side": context.get("daily_narrative_side"),
         "daily_narrative_reason": context.get("daily_reason"),
@@ -1102,16 +1530,17 @@ def _signal_context_tags(context, side):
         "fractal_aligned": context.get(
             "fractal_aligned_long" if is_long else "fractal_aligned_short", False
         ),
+        "parent_timeframe_context_aligned": parent_aligned and context.get("bias") == expected,
+        "hierarchical_context_state": context.get("hierarchical_context_state", "UNAVAILABLE"),
+        "hierarchy_countertrend_frames": context.get("hierarchy_countertrend_frames", ""),
+        "hierarchy_aligned_frames": context.get("hierarchy_aligned_frames", ""),
+        "timeframe_hierarchy_signature": context.get("timeframe_hierarchy_signature", ""),
         "ote_aligned": context.get(
             "ote_proxy_aligned_long" if is_long else "ote_proxy_aligned_short", False
         ),
         "ote_proxy_source": context.get("ote_proxy_source"),
-        "lecture_1_11_context_aligned": (
-            context.get("bias") == expected
-            and context.get("h4_structure") in ("NEUTRAL", context.get("bias"))
-            and context.get("fractal_aligned_long" if is_long else "fractal_aligned_short", False)
-            and context.get("daily_narrative_side") == expected
-        ),
+        # Lecture 11 is parent/child hierarchy, not an equal-vote weighted timeframe score.
+        "lecture_1_11_context_aligned": parent_aligned and context.get("bias") == expected,
     }
 
 
@@ -1150,31 +1579,56 @@ def _market_sweep_signal(candles, structure, bias, index, side, stop_extreme,
 
 
 def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
-                               setup, start_index=None, max_wait=32,
-                               stop_extreme=None, min_rr=1.5, confluences=None):
+                                setup, start_index=None, max_wait=32,
+                                stop_extreme=None, min_rr=1.5, confluences=None,
+                                reject_counts=None):
     """Find the first fresh POI touch with a directional rejection close.
 
     A zone is not reusable after it has already been touched or invalidated.
     Entry remains the next bar open because the rejection is only knowable at
-    the confirming candle's close.
+    the confirming candle's close. Optional reject_counts records why a
+    candidate was rejected without changing the signal rules.
     """
-    created = int(zone["created_index"])
-    start = max(created + 1, start_index or 0)
-    end = min(len(candles) - 1, start + max_wait)
-    entry = float(zone["mid"])
-    zone_low, zone_high = float(zone["low"]), float(zone["high"])
+    def reject(reason):
+        if reject_counts is not None:
+            key = f"htf_retest_reject_{reason}"
+            reject_counts[key] = reject_counts.get(key, 0) + 1
+        return None
 
-    # If a POI was interacted with before its permitted retest window (for
-    # example, before an IDM failure confirmed POI2), it is already consumed.
-    for k in range(created + 1, start):
+    created = int(zone["created_index"])
+    available = int(zone.get("available_index", created))
+    origin = int(zone.get("source_end_index", zone.get("source_index", created)))
+    start = max(available + 1, start_index or 0)
+    end = min(len(candles) - 1, start + max_wait)
+    zone_low, zone_high = float(zone["low"]), float(zone["high"])
+    entry_low = float(zone.get("entry_low", zone_low))
+    entry_high = float(zone.get("entry_high", zone_high))
+    entry = float(zone.get("mid", (entry_low + entry_high) / 2))
+
+    # A source candle may predate the structural event that makes its POI
+    # actionable. Any interaction between source creation and confirmation
+    # consumes it, but the confirming event candle itself is not a retest.
+    for k in range(origin + 1, available):
         prior = candles[k]
         close = _v(prior, "c")
         invalid = close < zone_low if side == "LONG" else close > zone_high
         if invalid:
-            return None
-        touched_before = _v(prior, "l") <= zone_high and _v(prior, "h") >= zone_low
+            return reject("consumed_invalid_before_availability")
+        touched_before = _v(prior, "l") <= entry_high and _v(prior, "h") >= entry_low
         if touched_before:
-            return None
+            return reject("consumed_touch_before_availability")
+
+    # Also reject an early touch after availability but before the permitted
+    # retest window (for example, before an IDM failure confirms POI2).
+    for k in range(available + 1, start):
+        prior = candles[k]
+        close = _v(prior, "c")
+        invalid = close < zone_low if side == "LONG" else close > zone_high
+        if invalid:
+            return reject("consumed_invalid_before_window")
+        touched_before = _v(prior, "l") <= entry_high and _v(prior, "h") >= entry_low
+        if touched_before:
+            return reject("consumed_touch_before_window")
 
     for i in range(start, end + 1):
         ctx = bias["contexts"][i]
@@ -1182,8 +1636,8 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         close = _v(bar, "c")
         invalid = close < zone_low if side == "LONG" else close > zone_high
         if invalid:
-            return None
-        touched = _v(bar, "l") <= zone_high and _v(bar, "h") >= zone_low
+            return reject("invalidated_before_first_touch")
+        touched = _v(bar, "l") <= entry_high and _v(bar, "h") >= entry_low
         if not touched:
             continue
         rejection = (close > entry and close > _v(bar, "o")) if side == "LONG" else (
@@ -1191,14 +1645,14 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         # Use only the first touch. A later revisit after a failed first test
         # must not be cherry-picked as a fresh POI reaction.
         if not rejection:
-            return None
+            return reject("first_touch_no_rejection")
         if ctx.get("bias") != ("BULLISH" if side == "LONG" else "BEARISH"):
-            return None
+            return reject("bias_mismatch_at_retest")
         if ctx.get("h4_structure") not in ("NEUTRAL", ctx.get("bias")):
-            return None
+            return reject("h4_structure_conflict_at_retest")
         atr = atr_series(candles[max(0, i - 30):i + 1])[-1]
         if atr is None or atr <= 0:
-            return None
+            return reject("atr_unavailable_at_retest")
         buffer = 0.10 * atr
         if side == "LONG":
             stop = min(zone_low, stop_extreme) - buffer if stop_extreme is not None else zone_low - buffer
@@ -1208,25 +1662,34 @@ def _first_limit_retest_signal(candles, structure, bias, zone, side, module,
         risk = entry - stop if side == "LONG" else stop - entry
         reward = target - entry if side == "LONG" and target is not None else (
             entry - target if side == "SHORT" and target is not None else 0)
-        if target is None or risk <= 0 or reward / risk < min_rr:
-            return None
+        if target is None:
+            return reject("no_liquidity_target")
+        if risk <= 0:
+            return reject("non_positive_risk")
+        if reward / risk < min_rr:
+            return reject("rr_below_minimum")
+        if reject_counts is not None:
+            reject_counts["htf_retest_signal_created"] = reject_counts.get(
+                "htf_retest_signal_created", 0
+            ) + 1
         return {
             "signal_index": i, "side": side, "entry_mode": "NEXT_OPEN_AFTER_REJECTION",
             "entry_reference": entry, "stop": stop, "target": target,
             "confirmation_close": close,
             "planned_rr": round(reward / risk, 3), "zone": [zone_low, zone_high],
+            "entry_zone": [entry_low, entry_high],
             "poi_module": module, "setup": setup,
             "liquidity_source": zone.get("liquidity_source", "POI_RETEST"),
             "liquidity_level": zone.get("liquidity_level"),
             "bias": ctx["bias"], "block_type": zone.get("kind"),
             "premium_discount": ctx.get("premium_discount"),
             "pd_aligned": _pd_location_aligned(ctx, side),
-        **_signal_context_tags(ctx, side),
+            **_signal_context_tags(ctx, side),
             "confluences": confluences or [],
             "zone_created_index": created,
             "zone_source_index": zone.get("source_index"),
         }
-    return None
+    return reject("no_touch_in_retest_window")
 
 
 def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
@@ -1257,8 +1720,12 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             "kind": "HTF_" + str(block["kind"]),
             "side": block["side"], "low": float(block["low"]),
             "high": float(block["high"]), "mid": float(block["mid"]),
+            "entry_low": float(block.get("entry_low", block["low"])),
+            "entry_high": float(block.get("entry_high", block["high"])),
             "created_index": int(block["created_index"]),
             "source_index": int(block.get("source_index", block["created_index"])),
+            "source_end_index": int(block.get("source_end_index", block.get("source_index", block["created_index"]))),
+            "available_index": int(block.get("available_index", block["created_index"])),
         })
     for fvg in htf_fvgs:
         zones.append({
@@ -1269,6 +1736,9 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             "source_index": int(fvg["created_index"]),
         })
     zones.sort(key=lambda z: (z["created_index"], z["kind"], z["low"]))
+    diagnostics = defaultdict(int)
+    for zone in zones:
+        diagnostics[f"htf_poi_zone_{zone['kind'].lower()}"] += 1
 
     base_close_times = [int(c["close_t"]) for c in candles]
     short_highs = structure["short_highs"]
@@ -1285,28 +1755,35 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
         # A 15m POI is actionable only after its creation candle has closed.
         first_ltf = bisect_right(base_close_times, int(htf[created]["close_t"]))
         if first_ltf >= len(candles):
+            diagnostics["htf_poi_no_ltf_bar_after_creation"] += 1
             continue
         side = zone["side"]
         expected_bias = "BULLISH" if side == "LONG" else "BEARISH"
         touch_index = None
+        touch_failure = "htf_poi_no_touch_within_wait"
         search_end = min(len(candles) - 1, first_ltf + poi_wait)
         for i in range(first_ltf, search_end + 1):
             bar = candles[i]
             close = _v(bar, "c")
             invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
             if invalid:
+                touch_failure = "htf_poi_invalidated_before_touch"
                 break
-            touched = _v(bar, "l") <= zone["high"] and _v(bar, "h") >= zone["low"]
+            touched = _v(bar, "l") <= zone.get("entry_high", zone["high"]) and _v(bar, "h") >= zone.get("entry_low", zone["low"])
             if not touched:
                 continue
             ctx = bias["contexts"][i]
-            if (ctx.get("bias") != expected_bias
-                    or ctx.get("h4_structure") not in ("NEUTRAL", expected_bias)):
+            if ctx.get("bias") != expected_bias:
+                touch_failure = "htf_poi_touch_bias_conflict"
+                break
+            if ctx.get("h4_structure") not in ("NEUTRAL", expected_bias):
+                touch_failure = "htf_poi_touch_4h_conflict"
                 break
             touch_index = i
             touched_count += 1
             break
         if touch_index is None:
+            diagnostics[touch_failure] += 1
             continue
 
         # Guardeer's LTF entry refinement: first post-touch swing, then its
@@ -1315,29 +1792,39 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
         pivot_indices = high_pos if side == "LONG" else low_pos
         pivot_pos = bisect_right(pivot_indices, touch_index)
         if pivot_pos >= len(pivots):
+            diagnostics["htf_ltf_no_post_touch_swing"] += 1
             continue
         pivot = pivots[pivot_pos]
         if int(pivot["confirm_index"]) <= touch_index:
+            diagnostics["htf_ltf_post_touch_swing_not_confirmed_after_touch"] += 1
             continue
         if int(pivot["confirm_index"]) > touch_index + sweep_wait:
+            diagnostics["htf_ltf_post_touch_swing_confirmation_too_late"] += 1
             continue
 
         mss_index = None
+        mss_failure = "htf_ltf_mss_not_found_within_wait"
         for i in range(int(pivot["confirm_index"]) + 1,
                        min(len(candles), touch_index + sweep_wait + 1)):
             bar = candles[i]
             close = _v(bar, "c")
             invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
             if invalid:
+                mss_failure = "htf_ltf_poi_invalidated_before_mss"
                 break
             broken = close > float(pivot["price"]) if side == "LONG" else close < float(pivot["price"])
             if broken:
                 ctx = bias["contexts"][i]
-                if (ctx.get("bias") == expected_bias
-                        and ctx.get("h4_structure") in ("NEUTRAL", expected_bias)):
+                if ctx.get("bias") != expected_bias:
+                    mss_failure = "htf_ltf_mss_bias_conflict"
+                elif ctx.get("h4_structure") not in ("NEUTRAL", expected_bias):
+                    mss_failure = "htf_ltf_mss_4h_conflict"
+                else:
                     mss_index = i
+                    mss_failure = None
                 break
         if mss_index is None:
+            diagnostics[mss_failure] += 1
             continue
         mss_count += 1
 
@@ -1346,7 +1833,9 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             if f["side"] == side and touch_index < int(f["created_index"]) <= mss_index
         ]
         if not candidates:
+            diagnostics["htf_ltf_no_fvg_between_touch_and_mss"] += 1
             continue
+        diagnostics["htf_ltf_fvg_candidates_for_retest"] += len(candidates)
         # Select the latest causal FVG that formed during the displacement.
         fvg = max(candidates, key=lambda x: int(x["created_index"]))
         fvg_count += 1
@@ -1363,6 +1852,7 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
             stop_extreme=zone["low"] if side == "LONG" else zone["high"],
             min_rr=min_rr,
             confluences=["HTF_POI_" + zone["kind"], "LTF_MSS", "LTF_FVG"],
+            reject_counts=diagnostics,
         )
         if signal:
             signal.update({
@@ -1383,21 +1873,351 @@ def _find_htf_ltf_mss_fvg_signals(candles, structure, bias, ltf_fvgs,
         "htf_ltf_mss": mss_count,
         "htf_fvg_candidates": fvg_count,
         "htf_ltf_signals": len(signals),
+        **dict(diagnostics),
     }
 
+
+
+def _first_zone_rejection(candles, zone, side, start_index, max_wait):
+    """Return the first fresh touch that actually rejects from an HTF POI.
+
+    A touch without a directional close consumes the POI. This models the
+    Lecture 6 sequence: the higher-timeframe candle must reject first; only
+    then may the lower-timeframe MSS search begin.
+    """
+    end = min(len(candles) - 1, int(start_index) + int(max_wait))
+    midpoint = float(zone["mid"])
+    low, high = float(zone["low"]), float(zone["high"])
+    entry_low = float(zone.get("entry_low", low))
+    entry_high = float(zone.get("entry_high", high))
+    origin = int(zone.get("source_end_index", zone.get("source_index", zone.get("created_index", start_index))))
+    available = int(zone.get("available_index", zone.get("created_index", start_index)))
+    for k in range(origin + 1, available):
+        prior = candles[k]
+        prior_close = _v(prior, "c")
+        invalid_before = prior_close < low if side == "LONG" else prior_close > high
+        if invalid_before:
+            return None, "invalidated_before_availability"
+        touched_before = _v(prior, "l") <= entry_high and _v(prior, "h") >= entry_low
+        if touched_before:
+            return None, "consumed_touch_before_availability"
+    for i in range(int(start_index), end + 1):
+        candle = candles[i]
+        close = _v(candle, "c")
+        invalid = close < low if side == "LONG" else close > high
+        if invalid:
+            return None, "invalidated_before_first_touch"
+        touched = _v(candle, "l") <= entry_high and _v(candle, "h") >= entry_low
+        if not touched:
+            continue
+        rejected = (
+            close > midpoint and close > _v(candle, "o")
+            if side == "LONG"
+            else close < midpoint and close < _v(candle, "o")
+        )
+        if not rejected:
+            return None, "first_touch_no_rejection"
+        return i, None
+    return None, "no_touch_within_wait"
+
+
+def _find_1h_rejection_5m_mss_fvg_limit_signals(
+    candles, structure, bias, ltf_fvgs,
+    min_rr=1.5, mss_wait=72, retest_wait=96, poi_wait_hours=24,
+):
+    """BTC hierarchy ablation: 4H direction -> 1H POI rejection -> 5M MSS -> FVG midpoint limit.
+
+    The prior 15m->5m touch-only path remains a diagnostic proxy. This path
+    follows Lecture 8's BTC 4H/1H mapping and Lecture 6's requirement that
+    the parent POI candle reject before the lower-timeframe first-swing MSS.
+    The midpoint limit is an explicit execution assumption for "entry on FVG".
+    """
+    diagnostics = defaultdict(int)
+    if len(candles) < 2:
+        return [], {"h1_ltf_status": "INSUFFICIENT_DATA"}
+    base_minutes = int(round((int(candles[1]["t"]) - int(candles[0]["t"])) / 60000))
+    if base_minutes != 5:
+        return [], {
+            "h1_ltf_status": "REQUIRES_5M_EXECUTION",
+            "h1_poi_zones": 0, "h1_parent_rejections": 0,
+            "h1_ltf_mss": 0, "h1_ltf_fvg_candidates": 0,
+            "h1_ltf_limit_signals": 0,
+        }
+
+    h1 = aggregate_intraday(candles, 60, base_minutes=base_minutes)
+    if len(h1) < 20:
+        return [], {"h1_ltf_status": "INSUFFICIENT_1H_HISTORY"}
+
+    h1_structure = map_structure(h1)
+    h1_fvgs = detect_fvgs(h1)
+    h1_obs = detect_order_blocks(h1, h1_structure, h1_fvgs)
+    h4 = aggregate_periods(candles, "4h", base_minutes=base_minutes)
+    h4_structure = map_structure(h4) if len(h4) >= 5 else {
+        "short_highs": [], "short_lows": [], "events": [], "snapshots": []
+    }
+    h4_fvgs = detect_fvgs(h4) if len(h4) >= 3 else []
+    h4_obs = detect_order_blocks(h4, h4_structure, h4_fvgs) if len(h4) >= 5 else []
+    h1_target_zones = h1_fvgs + h1_obs
+    h4_target_zones = h4_fvgs + h4_obs
+    zones = []
+    for block in h1_obs:
+        zones.append({
+            "kind": "H1_" + str(block["kind"]),
+            "side": block["side"], "low": float(block["low"]),
+            "high": float(block["high"]), "mid": float(block["mid"]),
+            "entry_low": float(block.get("entry_low", block["low"])),
+            "entry_high": float(block.get("entry_high", block["high"])),
+            "created_index": int(block["created_index"]),
+            "source_index": int(block.get("source_index", block["created_index"])),
+            "source_end_index": int(block.get("source_end_index", block.get("source_index", block["created_index"]))),
+            "available_index": int(block.get("available_index", block["created_index"])),
+        })
+    for fvg in h1_fvgs:
+        zones.append({
+            "kind": "H1_FVG",
+            "side": fvg["side"], "low": float(fvg["low"]),
+            "high": float(fvg["high"]), "mid": float(fvg["mid"]),
+            "created_index": int(fvg["created_index"]),
+            "source_index": int(fvg["created_index"]),
+        })
+    zones.sort(key=lambda z: (z["created_index"], z["kind"], z["low"]))
+    diagnostics["h1_poi_zones"] = len(zones)
+    for zone in zones:
+        diagnostics[f"h1_poi_zone_{zone['kind'].lower()}"] += 1
+
+    base_close_times = [int(c["close_t"]) for c in candles]
+    short_highs = structure["short_highs"]
+    short_lows = structure["short_lows"]
+    high_indices = [int(p["index"]) for p in short_highs]
+    low_indices = [int(p["index"]) for p in short_lows]
+    fvgs_by_side = {
+        side: [f for f in ltf_fvgs if f["side"] == side]
+        for side in ("LONG", "SHORT")
+    }
+    fvg_indices_by_side = {
+        side: [int(f["created_index"]) for f in items]
+        for side, items in fvgs_by_side.items()
+    }
+    signals = []
+    wait_h1_bars = max(1, int(poi_wait_hours))
+
+    for zone in zones:
+        created = int(zone["created_index"])
+        if created < 0 or created >= len(h1):
+            diagnostics["h1_poi_bad_creation_index"] += 1
+            continue
+        side = zone["side"]
+        expected = "BULLISH" if side == "LONG" else "BEARISH"
+
+        parent_rejection_index, rejection_failure = _first_zone_rejection(
+            h1, zone, side, created + 1, wait_h1_bars
+        )
+        if parent_rejection_index is None:
+            diagnostics[f"h1_parent_{rejection_failure}"] += 1
+            continue
+        diagnostics["h1_parent_rejections"] += 1
+
+        # Begin LTF mapping only after the complete 1H rejection candle closes.
+        first_ltf = bisect_right(
+            base_close_times, int(h1[parent_rejection_index]["close_t"])
+        )
+        if first_ltf >= len(candles):
+            diagnostics["h1_parent_no_ltf_bar_after_rejection"] += 1
+            continue
+
+        parent_context = bias["contexts"][first_ltf]
+        if parent_context.get("bias") != expected:
+            diagnostics["h1_parent_macro_bias_conflict"] += 1
+            continue
+        if parent_context.get("h4_structure") != expected:
+            diagnostics["h1_parent_4h_direction_conflict"] += 1
+            continue
+
+        # The very first post-rejection short-term swing is the MSS reference.
+        pivots = short_highs if side == "LONG" else short_lows
+        pivot_indices = high_indices if side == "LONG" else low_indices
+        pivot_pos = bisect_right(pivot_indices, first_ltf)
+        if pivot_pos >= len(pivots):
+            diagnostics["h1_ltf_no_first_post_rejection_swing"] += 1
+            continue
+        pivot = pivots[pivot_pos]
+        if int(pivot["confirm_index"]) <= first_ltf:
+            diagnostics["h1_ltf_first_swing_not_confirmed_after_rejection"] += 1
+            continue
+        if int(pivot["confirm_index"]) > first_ltf + mss_wait:
+            diagnostics["h1_ltf_first_swing_confirmation_too_late"] += 1
+            continue
+
+        mss_index = None
+        mss_failure = "h1_ltf_first_swing_not_broken"
+        for i in range(int(pivot["confirm_index"]) + 1,
+                       min(len(candles), first_ltf + mss_wait + 1)):
+            bar = candles[i]
+            close = _v(bar, "c")
+            invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
+            if invalid:
+                mss_failure = "h1_ltf_parent_poi_invalidated_before_mss"
+                break
+            broken = close > float(pivot["price"]) if side == "LONG" else close < float(pivot["price"])
+            if broken:
+                ctx = bias["contexts"][i]
+                if ctx.get("bias") != expected:
+                    mss_failure = "h1_ltf_macro_bias_conflict_at_mss"
+                elif ctx.get("h4_structure") != expected:
+                    mss_failure = "h1_ltf_4h_direction_conflict_at_mss"
+                else:
+                    mss_index = i
+                    mss_failure = None
+                break
+        if mss_index is None:
+            diagnostics[mss_failure] += 1
+            continue
+        diagnostics["h1_ltf_mss"] += 1
+
+        fvg_sequence = fvgs_by_side[side]
+        fvg_indices = fvg_indices_by_side[side]
+        fvg_left = bisect_right(fvg_indices, first_ltf)
+        fvg_right = bisect_right(fvg_indices, mss_index)
+        candidates = fvg_sequence[fvg_left:fvg_right]
+        if not candidates:
+            diagnostics["h1_ltf_no_fvg_after_rejection_before_mss"] += 1
+            continue
+        diagnostics["h1_ltf_fvg_candidate_total"] += len(candidates)
+        fvg = max(candidates, key=lambda x: int(x["created_index"]))
+        diagnostics["h1_ltf_fvg_candidate_selected"] += 1
+        entry_limit = float(fvg["mid"])
+
+        # A midpoint already traded before MSS is consumed; do not reuse it.
+        pre_mss_touch = any(
+            _v(candles[k], "l") <= entry_limit <= _v(candles[k], "h")
+            for k in range(int(fvg["created_index"]) + 1, mss_index + 1)
+        )
+        if pre_mss_touch:
+            diagnostics["h1_ltf_fvg_midpoint_consumed_before_mss"] += 1
+            continue
+
+        retest_end = min(len(candles) - 1, mss_index + retest_wait)
+        limit_bar = None
+        retest_failure = "h1_ltf_fvg_midpoint_not_retested"
+        for i in range(mss_index + 1, retest_end + 1):
+            bar = candles[i]
+            close = _v(bar, "c")
+            poi_invalid = close < zone["low"] if side == "LONG" else close > zone["high"]
+            if poi_invalid:
+                retest_failure = "h1_ltf_parent_poi_invalidated_before_fvg_retest"
+                break
+            fvg_invalid = close < float(fvg["low"]) if side == "LONG" else close > float(fvg["high"])
+            if fvg_invalid:
+                retest_failure = "h1_ltf_fvg_invalidated_before_midpoint_retest"
+                break
+            if _v(bar, "l") <= entry_limit <= _v(bar, "h"):
+                limit_bar = i
+                break
+        if limit_bar is None:
+            diagnostics[retest_failure] += 1
+            continue
+
+        ctx = bias["contexts"][limit_bar]
+        if ctx.get("bias") != expected:
+            diagnostics["h1_ltf_macro_bias_conflict_at_fvg_retest"] += 1
+            continue
+        if ctx.get("h4_structure") != expected:
+            diagnostics["h1_ltf_4h_direction_conflict_at_fvg_retest"] += 1
+            continue
+        atr = atr_series(candles[max(0, limit_bar - 30):limit_bar + 1])[-1]
+        if atr is None or atr <= 0:
+            diagnostics["h1_ltf_atr_unavailable"] += 1
+            continue
+        buffer = 0.10 * atr
+        stop = (
+            float(zone["low"]) - buffer
+            if side == "LONG"
+            else float(zone["high"]) + buffer
+        )
+        target, target_source = _nearest_parent_liquidity_target(
+            candles, limit_bar, side, entry_limit, ctx,
+            h1, h1_structure, h1_target_zones,
+            h4, h4_structure, h4_target_zones,
+        )
+        if target is None:
+            target = _nearest_liquidity_target(
+                candles, structure, ctx, limit_bar, side, entry_limit
+            )
+            target_source = "LTF_FALLBACK" if target is not None else None
+            diagnostics["h1_ltf_target_fallback"] += 1
+        else:
+            diagnostics[f"h1_ltf_target_{target_source.lower()}"] += 1
+        risk = entry_limit - stop if side == "LONG" else stop - entry_limit
+        reward = (
+            target - entry_limit if side == "LONG" and target is not None
+            else entry_limit - target if side == "SHORT" and target is not None
+            else 0.0
+        )
+        if target is None:
+            diagnostics["h1_ltf_no_liquidity_target"] += 1
+            continue
+        if risk <= 0:
+            diagnostics["h1_ltf_non_positive_risk"] += 1
+            continue
+        if reward / risk < min_rr:
+            diagnostics["h1_ltf_rr_below_minimum"] += 1
+            continue
+
+        signal = {
+            "signal_index": limit_bar, "side": side,
+            "entry_mode": "LIMIT_POI_MID", "entry_limit": entry_limit,
+            "entry_reference": entry_limit, "stop": stop, "target": target,
+            "planned_rr": round(reward / risk, 3),
+            "poi_module": "POI_1H_REJECTION_5M_MSS_FVG_LIMIT",
+            "setup": "1H_POI_REJECTION_5M_FIRST_SWING_MSS_FVG_MIDPOINT_LIMIT",
+            "liquidity_source": "1H_POI_REJECTION",
+            "liquidity_level": zone["mid"], "bias": ctx.get("bias"),
+            "liquidity_target_source": target_source,
+            "block_type": zone["kind"],
+            "premium_discount": ctx.get("premium_discount"),
+            "pd_aligned": _pd_location_aligned(ctx, side),
+            **_signal_context_tags(ctx, side),
+            "confluences": ["4H_DIRECTION", "1H_POI_REJECTION",
+                            "5M_FIRST_SWING_MSS", "5M_FVG_MIDPOINT"],
+            "htf_poi_type": zone["kind"],
+            "htf_poi_created_index": created,
+            "htf_poi_source_index": zone.get("source_index"),
+            "htf_poi_rejection_index": parent_rejection_index,
+            "ltf_mss_index": mss_index,
+            "ltf_mss_swing_index": int(pivot["index"]),
+            "ltf_fvg_created_index": int(fvg["created_index"]),
+            "macro_bias_aligned": ctx.get("bias") == expected,
+        }
+        signals.append(signal)
+        diagnostics["h1_ltf_limit_signals"] += 1
+
+    return signals, {
+        "h1_ltf_status": "COMPLETED",
+        **dict(diagnostics),
+    }
 
 
 def _zone_fresh_through(candles, zone, side, end_index):
     """True only when a zone has not been touched or closed through by end_index."""
     created = int(zone["created_index"])
+    available = int(zone.get("available_index", created))
+    origin = int(zone.get("source_end_index", zone.get("source_index", created)))
     low, high = float(zone["low"]), float(zone["high"])
-    for index in range(created + 1, end_index + 1):
-        bar = candles[index]
-        close = _v(bar, "c")
-        if (close < low if side == "LONG" else close > high):
-            return False
-        if _v(bar, "l") <= high and _v(bar, "h") >= low:
-            return False
+    # Pre-confirmation interactions matter for source-candle blocks; skip the
+    # structural confirmation candle because the POI only becomes actionable
+    # after that bar closes.
+    ranges = (
+        range(origin + 1, available),
+        range(available + 1, int(end_index) + 1),
+    )
+    for indices in ranges:
+        for index in indices:
+            bar = candles[index]
+            close = _v(bar, "c")
+            if (close < low if side == "LONG" else close > high):
+                return False
+            if _v(bar, "l") <= high and _v(bar, "h") >= low:
+                return False
     return True
 
 
@@ -1444,37 +2264,42 @@ def _select_first_fresh_ob_beyond_idm(candles, order_blocks, side, level,
     return None
 
 
-def _last_opposing_block_before_choch(candles, event, fvg_zones, max_lookback=12):
-    """Lecture-6 POI3: last opposing candle before CHoCH, not only a block born on it."""
-    side = event["side"]
-    event_index = int(event["index"])
-    lower = max(0, event_index - int(max_lookback))
-    for source_index in range(event_index - 1, lower - 1, -1):
-        candle = candles[source_index]
-        opposing = (_v(candle, "c") < _v(candle, "o") if side == "LONG"
-                    else _v(candle, "c") > _v(candle, "o"))
-        if not opposing:
+def _has_fresh_poi_beyond_idm(candles, zones, side, idm_level, at_index):
+    """Lecture 6 clear-path check: is any same-side OB/AOB/FVG still unmitigated beyond IDM?"""
+    for zone in zones:
+        if zone.get("side") != side or int(zone.get("created_index", at_index)) >= int(at_index):
             continue
-        zone = {"low": _v(candle, "l"), "high": _v(candle, "h")}
-        overlaps = [
-            fvg for fvg in fvg_zones
-            if fvg["side"] == side
-            and source_index <= int(fvg["created_index"]) <= event_index
-            and _overlap(zone, fvg)
-        ]
-        return {
-            "kind": "OB" if overlaps else "AOB",
-            "side": side, "low": zone["low"], "high": zone["high"],
-            "mid": (zone["low"] + zone["high"]) / 2,
-            # The block's zone originates at the opposing candle. Keeping
-            # that index lets the retest lifecycle detect any intervening tap
-            # before CHoCH made this the selected POI.
-            "created_index": source_index, "available_index": event_index,
-            "source_index": source_index, "structure_event": event["kind"],
-            "fvg_confluence": bool(overlaps),
-            "fvg_zones": overlaps, "rule_status": "last_opposing_candle_before_choch",
-        }
-    return None
+        beyond = (
+            float(zone["high"]) < float(idm_level)
+            if side == "LONG"
+            else float(zone["low"]) > float(idm_level)
+        )
+        if beyond and _zone_fresh_through(candles, zone, side, at_index):
+            return True
+    return False
+
+
+def _last_opposing_block_before_choch(candles, event, fvg_zones, max_lookback=None):
+    """Lecture-6 POI3: last opposing candle/group before confirmed CHoCH."""
+    event_index = int(event["index"])
+    if event_index <= 0:
+        return None
+    available_fvgs = [
+        fvg for fvg in fvg_zones
+        if int(fvg["created_index"]) <= event_index
+    ]
+    # Reuse the source-faithful OB detector: opposing candle groups, inside-bar
+    # consolidation, OB/AOB distinction and Lecture-7 FVG-overlap refinement.
+    blocks = detect_order_blocks(
+        candles[:event_index + 1],
+        {"events": [event]},
+        available_fvgs,
+    )
+    if not blocks:
+        return None
+    block = max(blocks, key=lambda x: int(x.get("source_index", -1)))
+    block["rule_status"] = "LAST_OPPOSING_GROUP_BEFORE_CHOCH"
+    return block
 
 
 def detect_reclaim_candidates(candles, structure, order_blocks, bias_context,
@@ -1526,6 +2351,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     sweeps = detect_liquidity_sweeps(candles, structure, bias)
     signals = []
     module_counts = defaultdict(int)
+    module_rejections = defaultdict(lambda: defaultdict(int))
     stage_counts = defaultdict(int)
 
     def add(signal):
@@ -1537,6 +2363,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     idm_events = [e for e in structure["events"] if e["kind"] in ("IDM_LOW", "IDM_HIGH")]
     idm_swings = {e["swing_index"]: e for e in idm_events}
     used_idm = set()
+    poi1_poi_zones = obs + fvgs
     for sweep in sweeps:
         if sweep.get("swing_index") not in idm_swings:
             continue
@@ -1545,6 +2372,12 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
         key = (idm["index"], sweep["swing_index"], sweep["side"])
         if key in used_idm:
             continue
+        if _has_fresh_poi_beyond_idm(
+            candles, poi1_poi_zones, sweep["side"], idm["level"], sweep["index"]
+        ):
+            stage_counts["poi1_blocked_by_fresh_poi_beyond_idm"] += 1
+            continue
+        stage_counts["poi1_clear_path_sweeps"] += 1
         signal = _market_sweep_signal(
             candles, structure, bias, sweep["index"], sweep["side"], sweep["extreme"],
             "POI1_IDM_SWEEP", "IDM_SWEEP_IFSC_RECLAIM",
@@ -1587,6 +2420,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                     ["AOB_WITHOUT_FVG"] if first_block["kind"] == "AOB" else ["OB_FVG"],
                     available_at=first_block["created_index"],
                 ),
+                reject_counts=module_rejections["POI2_FIRST_OB_BEYOND_IDM"],
             )
             add(signal)
             if signal:
@@ -1596,10 +2430,19 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
     choch_events = [e for e in structure["events"] if e["kind"] in ("CHOCH_UP", "CHOCH_DOWN")]
 
     stage_counts["poi3_choch_events"] = len(choch_events)
+    poi3_blocks_by_event = defaultdict(list)
+    for block in obs:
+        if block.get("structure_event") in ("CHOCH_UP", "CHOCH_DOWN"):
+            poi3_blocks_by_event[
+                (block.get("structure_event"), int(block["created_index"]), block["side"])
+            ].append(block)
     for event in choch_events:
-        block = _last_opposing_block_before_choch(candles, event, fvgs)
+        key = (event["kind"], int(event["index"]), event["side"])
+        candidates = poi3_blocks_by_event.get(key, [])
+        block = max(candidates, key=lambda x: int(x.get("source_index", -1))) if candidates else None
         if block is None:
             continue
+        block = {**block, "rule_status": "LAST_OPPOSING_GROUP_BEFORE_CHOCH"}
         stage_counts["poi3_last_ob_blocks"] += 1
         signal = _first_limit_retest_signal(
             candles, structure, bias, block, block["side"],
@@ -1610,6 +2453,7 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
                 ["OB_FVG"] if block["fvg_confluence"] else ["AOB_WITHOUT_FVG"],
                 available_at=event["index"],
             ),
+            reject_counts=module_rejections["POI3_LAST_OB_BEFORE_CHOCH"],
         )
         add(signal)
         if signal:
@@ -1738,7 +2582,8 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
             add(signal)
             stage_counts["poi5_signals"] += 1
 
-    # Lecture 6 refinement: 15m POI tap -> first 5m swing MSS -> 5m FVG retest.
+    # Experimental proxy: raw 15m POI touch -> first 5m swing MSS -> FVG retest.
+    # Kept for comparison; it does not require the parent 15m candle to reject first.
     htf_ltf_signals, htf_ltf_diagnostics = _find_htf_ltf_mss_fvg_signals(
         candles, structure, bias, fvgs,
         min_rr=min_rr,
@@ -1750,8 +2595,24 @@ def find_poi_module_signals(candles, min_rr=1.5, sweep_wait=24, retest_wait=32):
         add(signal)
     stage_counts.update(htf_ltf_diagnostics)
 
+    # BTC hierarchy experiment: 4H direction -> 1H parent POI rejection ->
+    # first 5m swing MSS -> 5m FVG midpoint limit. Separate from the proxy above.
+    h1_ltf_signals, h1_ltf_diagnostics = _find_1h_rejection_5m_mss_fvg_limit_signals(
+        candles, structure, bias, fvgs,
+        min_rr=min_rr,
+        mss_wait=sweep_wait,
+        retest_wait=retest_wait,
+        poi_wait_hours=24,
+    )
+    for signal in h1_ltf_signals:
+        add(signal)
+    stage_counts.update(h1_ltf_diagnostics)
+
     diagnostics = {
         "module_candidate_counts": dict(module_counts),
+        "module_rejection_counts": {
+            name: dict(counts) for name, counts in module_rejections.items()
+        },
         "stage_counts": dict(stage_counts),
         "fvg_count": len(fvgs), "bpr_count": len(bprs), "ob_count": len(obs),
         "aob_count": sum(1 for x in obs if x["kind"] == "AOB"),
@@ -1907,12 +2768,26 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         if not s:
             i += 1
             continue
-        if s.get("entry_mode") == "LIMIT_POI_MID":
+        limit_entry = s.get("entry_mode") == "LIMIT_POI_MID"
+        if limit_entry:
             entry_i = i
-            entry = float(s["entry_limit"])
-            if not (_v(candles[entry_i], "l") <= entry <= _v(candles[entry_i], "h")):
+            limit_price = float(s["entry_limit"])
+            entry_bar = candles[entry_i]
+            opening = _v(entry_bar, "o")
+            crossed = _v(entry_bar, "l") <= limit_price <= _v(entry_bar, "h")
+            opened_through = (
+                opening <= limit_price if s["side"] == "LONG"
+                else opening >= limit_price
+            )
+            if not (crossed or opened_through):
                 i += 1
                 continue
+            # A resting limit filled at a better opening price when the market
+            # gaps through the order. Otherwise it fills at the limit.
+            entry = (
+                min(limit_price, opening) if s["side"] == "LONG"
+                else max(limit_price, opening)
+            )
         else:
             entry_i = i + 1
             entry = _v(candles[entry_i], "o")
@@ -1940,6 +2815,12 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
                 exit_price = min(opening, stop) if side == "LONG" else max(opening, stop)
                 exit_i, outcome = j, "LOSS"
                 break
+            # The limit may have filled at any point within its trigger candle.
+            # Without tick sequencing, a target hit on that same candle could
+            # have occurred before the fill; ignore same-bar profit, but retain
+            # a same-bar stop as the conservative adverse-path assumption.
+            if limit_entry and j == entry_i:
+                continue
             if target_hit:
                 exit_price, exit_i, outcome = target, j, "WIN"
                 break
@@ -1952,6 +2833,8 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
         risk_notional = min(100.0 / max(risk / entry, 1e-12), 10000.0)
         trades.append({
             **{k: s[k] for k in ("side", "setup", "poi_module", "liquidity_source", "bias")},
+            "direction_reversed": bool(s.get("direction_reversed", False)),
+            "direction_reversed_from": s.get("direction_reversed_from"),
             "block_type": s.get("block_type"),
             "confluences": "|".join(s.get("confluences", [])),
             **{key: s.get(key) for key in (
@@ -1959,7 +2842,18 @@ def _simulate(candles, signals, fee_bps=5.0, slippage_bps=2.0, max_hold=96,
                 "fractal_trend_signature", "fractal_aligned",
                 "daily_narrative_side", "daily_narrative_reason", "narrative_aligned",
                 "narrative_destination_type", "narrative_destination_level",
+                "parent_timeframe_context_aligned", "hierarchical_context_state",
+                "hierarchy_countertrend_frames", "hierarchy_aligned_frames",
+                "timeframe_hierarchy_signature",
                 "ote_aligned", "ote_proxy_source", "lecture_1_11_context_aligned",
+            )},
+            **{key: s.get(key) for key in (
+                "idm_index", "idm_level", "sweep_index", "external_sweep_index",
+                "external_pool", "external_pool_level", "mss_index", "mss_swing_index",
+                "block_source_start_index", "htf_poi_type", "htf_poi_created_index",
+                "htf_poi_source_index", "htf_poi_touch_index", "ltf_mss_index",
+                "ltf_mss_swing_index", "ltf_fvg_created_index",
+                "zone_created_index", "zone_source_index",
             )},
             "entry_mode": s.get("entry_mode", "NEXT_OPEN"),
             "entry_time": int(candles[entry_i]["t"]), "exit_time": int(candles[exit_i]["t"]),
@@ -2000,7 +2894,21 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
         i = int(s["signal_index"])
         if s.get("entry_mode") == "LIMIT_POI_MID":
             entry_i = i
-            entry = float(s["entry_limit"])
+            limit_price = float(s["entry_limit"])
+            bar = candles[entry_i]
+            opening = _v(bar, "o")
+            crossed = _v(bar, "l") <= limit_price <= _v(bar, "h")
+            opened_through = (
+                opening <= limit_price if s["side"] == "LONG"
+                else opening >= limit_price
+            )
+            if crossed or opened_through:
+                entry = (
+                    min(limit_price, opening) if s["side"] == "LONG"
+                    else max(limit_price, opening)
+                )
+            else:
+                entry = None
         elif i + 1 < len(candles):
             entry_i = i + 1
             entry = _v(candles[entry_i], "o")
@@ -2010,7 +2918,7 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
         risk = reward = actual_rr = cost_r = None
         if entry_i is None:
             reason = "no_entry_bar"
-        elif not (_v(candles[entry_i], "l") <= entry <= _v(candles[entry_i], "h")):
+        elif entry is None:
             reason = "limit_not_touched"
         else:
             stop, target, side = float(s["stop"]), float(s["target"]), s["side"]
@@ -2058,11 +2966,59 @@ def audit_signal_fills(candles, signals, fee_bps=5.0, slippage_bps=2.0):
     }
 
 
-def _segment_results(candles, signals, segments, fee_bps, slippage_bps):
+def _reverse_direction_signals(candles, signals):
+    """Mirror each signal's stop/target around its actual modeled entry.
+
+    This is a diagnostic only: it keeps the original signal time/context and
+    asks what the opposite direction would have done with symmetric risk/reward.
+    It is not a strategy recommendation or an optimisation step.
+    """
+    reversed_signals, skipped = [], 0
+    for signal in signals:
+        index = int(signal["signal_index"])
+        limit_entry = signal.get("entry_mode") == "LIMIT_POI_MID"
+        entry_index = index if limit_entry else index + 1
+        if entry_index >= len(candles):
+            skipped += 1
+            continue
+        entry = float(signal["entry_limit"]) if limit_entry else _v(candles[entry_index], "o")
+        old_stop, old_target = float(signal["stop"]), float(signal["target"])
+        side = signal["side"]
+        if side == "LONG":
+            risk, reward = entry - old_stop, old_target - entry
+            new_side = "SHORT"
+            new_stop, new_target = entry + risk, entry - reward
+        elif side == "SHORT":
+            risk, reward = old_stop - entry, entry - old_target
+            new_side = "LONG"
+            new_stop, new_target = entry - risk, entry + reward
+        else:
+            skipped += 1
+            continue
+        if risk <= 0 or reward <= 0:
+            skipped += 1
+            continue
+        mirrored = {
+            **signal,
+            "side": new_side,
+            "entry_reference": entry,
+            "stop": new_stop,
+            "target": new_target,
+            "planned_rr": round(reward / risk, 3),
+            "direction_reversed": True,
+            "direction_reversed_from": side,
+        }
+        if limit_entry:
+            mirrored["entry_limit"] = entry
+        reversed_signals.append(mirrored)
+    return reversed_signals, skipped
+
+
+def _segment_results(candles, signals, segments, fee_bps, slippage_bps, max_hold=96):
     result = {}
     for name, (start_index, end_index) in segments.items():
         trades = _simulate(
-            candles, signals, fee_bps, slippage_bps,
+            candles, signals, fee_bps, slippage_bps, max_hold=max_hold,
             start_index=start_index, end_index=end_index,
         )
         result[name] = {
@@ -2074,7 +3030,16 @@ def _segment_results(candles, signals, segments, fee_bps, slippage_bps):
 
 def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     validate_candles(candles)
-    signals, diagnostics = find_poi_module_signals(candles)
+    base_minutes = int(round((int(candles[1]["t"]) - int(candles[0]["t"])) / 60000))
+    if base_minutes not in (5, 15):
+        raise ValueError("Guardeer SMC research runner supports 5m or 15m execution")
+    bars_per_15m = 15 // base_minutes
+    sweep_wait_bars = 24 * bars_per_15m
+    retest_wait_bars = 32 * bars_per_15m
+    max_hold_bars = 96 * bars_per_15m  # keep the holding horizon at 24 hours
+    signals, diagnostics = find_poi_module_signals(
+        candles, sweep_wait=sweep_wait_bars, retest_wait=retest_wait_bars
+    )
     n = len(candles)
     train_end, val_end = int(n * 0.60), int(n * 0.80)
     segments = {
@@ -2088,6 +3053,7 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         "POI4_BOS_CHOCH_SWEEP", "POI5_EXTERNAL_SWEEP_MSS_RETEST",
         "ADV_AOB_RETEST", "ADV_MITIGATION_RETEST",
         "ADV_BREAKER_RETEST", "ADV_REJECTION_RETEST", "ADV_RECLAIM_RETEST",
+        "POI_1H_REJECTION_5M_MSS_FVG_LIMIT",
     ]
     by_module = {name: [] for name in module_names}
     for signal in signals:
@@ -2098,8 +3064,14 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     strategy_results = {}
     for module, module_signals in sorted(by_module.items()):
         pd_signals = [s for s in module_signals if s.get("pd_aligned")]
-        raw_segments = _segment_results(candles, module_signals, segments, fee_bps, slippage_bps)
-        pd_segments = _segment_results(candles, pd_signals, segments, fee_bps, slippage_bps)
+        hierarchy_signals = [
+            s for s in module_signals if s.get("parent_timeframe_context_aligned")
+        ]
+        raw_segments = _segment_results(candles, module_signals, segments, fee_bps, slippage_bps, max_hold_bars)
+        pd_segments = _segment_results(candles, pd_signals, segments, fee_bps, slippage_bps, max_hold_bars)
+        hierarchy_segments = _segment_results(
+            candles, hierarchy_signals, segments, fee_bps, slippage_bps, max_hold_bars
+        )
         strategy_results[module] = {
             "candidate_signals": len(module_signals),
             "pd_aligned_signals": len(pd_signals),
@@ -2113,6 +3085,12 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
                 "trades": {name: pd_segments[name]["trade_records"] for name in segments},
                 "fill_audit": audit_signal_fills(candles, pd_signals, fee_bps, slippage_bps),
             },
+            "hierarchical_context_aligned": {
+                "candidate_signals": len(hierarchy_signals),
+                "segments": hierarchy_segments,
+                "trades": {name: hierarchy_segments[name]["trade_records"] for name in segments},
+                "fill_audit": audit_signal_fills(candles, hierarchy_signals, fee_bps, slippage_bps),
+            },
         }
 
     # Fixed one-position signal arbitration. The rule is identical in raw and
@@ -2120,7 +3098,8 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
     priority = [
         "POI1_IDM_SWEEP", "POI5_EXTERNAL_SWEEP_MSS_RETEST",
         "POI4_BOS_CHOCH_SWEEP", "POI2_FIRST_OB_BEYOND_IDM",
-        "POI3_LAST_OB_BEFORE_CHOCH", "ADV_RECLAIM_RETEST", "ADV_BREAKER_RETEST",
+        "POI3_LAST_OB_BEFORE_CHOCH", "POI_1H_REJECTION_5M_MSS_FVG_LIMIT",
+        "ADV_RECLAIM_RETEST", "ADV_BREAKER_RETEST",
         "ADV_MITIGATION_RETEST", "ADV_REJECTION_RETEST", "ADV_AOB_RETEST",
     ]
     rank = {name: i for i, name in enumerate(priority)}
@@ -2136,37 +3115,62 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
 
     selected = arbitrate(signals)
     pd_selected = arbitrate([s for s in signals if s.get("pd_aligned")])
-    combined = _segment_results(candles, selected, segments, fee_bps, slippage_bps)
-    pd_combined = _segment_results(candles, pd_selected, segments, fee_bps, slippage_bps)
+    hierarchy_selected = arbitrate([
+        s for s in signals if s.get("parent_timeframe_context_aligned")
+    ])
+    combined = _segment_results(candles, selected, segments, fee_bps, slippage_bps, max_hold_bars)
+    pd_combined = _segment_results(candles, pd_selected, segments, fee_bps, slippage_bps, max_hold_bars)
+    hierarchy_combined = _segment_results(
+        candles, hierarchy_selected, segments, fee_bps, slippage_bps, max_hold_bars
+    )
+
+    # Direction-reversal diagnostic: same signal timestamps and costs, but
+    # stops/targets are mirrored around the actual modeled entry price.
+    reversed_selected, reversed_skipped = _reverse_direction_signals(candles, selected)
+    reversed_combined = _segment_results(
+        candles, reversed_selected, segments, fee_bps, slippage_bps, max_hold_bars
+    )
 
     fee_sensitivity = {}
     pd_fee_sensitivity = {}
     for fee in (2.0, 5.0, 10.0):
         fee_sensitivity[f"{fee:g}_bps_fee_per_side"] = _metrics(_simulate(
             candles, selected, fee_bps=fee, slippage_bps=slippage_bps,
-            start_index=val_end, end_index=n,
+            max_hold=max_hold_bars, start_index=val_end, end_index=n,
         ))
         pd_fee_sensitivity[f"{fee:g}_bps_fee_per_side"] = _metrics(_simulate(
             candles, pd_selected, fee_bps=fee, slippage_bps=slippage_bps,
-            start_index=val_end, end_index=n,
+            max_hold=max_hold_bars, start_index=val_end, end_index=n,
         ))
 
     return {
-        "engine": "guardeer_smc_v2_1_pd_ablation",
-        "symbol": "BTCUSDT", "timeframe": "15m", "candles": n,
+        "engine": "guardeer_smc_v2_3_mtf_direction_diagnostics",
+        "symbol": "BTCUSDT", "timeframe": f"{base_minutes}m", "execution_minutes": base_minutes,
+        "candles": n,
         "signals": len(signals), "selected_portfolio_signals": len(selected),
         "pd_aligned_signals": sum(1 for s in signals if s.get("pd_aligned")),
         "pd_filtered_portfolio_signals": len(pd_selected),
+        "hierarchical_context_aligned_signals": sum(
+            1 for s in signals if s.get("parent_timeframe_context_aligned")
+        ),
+        "hierarchical_context_aligned_portfolio_signals": len(hierarchy_selected),
         "diagnostics": diagnostics,
         "fill_audit": audit_signal_fills(candles, selected, fee_bps, slippage_bps),
         "pd_filtered_fill_audit": audit_signal_fills(candles, pd_selected, fee_bps, slippage_bps),
+        "hierarchical_context_aligned_fill_audit": audit_signal_fills(
+            candles, hierarchy_selected, fee_bps, slippage_bps
+        ),
         "fee_sensitivity_test_segment": fee_sensitivity,
         "pd_filtered_fee_sensitivity_test_segment": pd_fee_sensitivity,
         "data_start_utc": datetime.fromtimestamp(int(candles[0]["t"]) / 1000, timezone.utc).isoformat(),
         "data_end_utc": datetime.fromtimestamp(int(candles[-1]["close_t"]) / 1000, timezone.utc).isoformat(),
         "fee_bps_per_side": fee_bps, "slippage_bps_per_side": slippage_bps,
-        "entry": "POI retest/rejection is confirmed at candle close and executes at the next 15M open; no retrospective midpoint fill. Sweep POIs also execute next 15M open; stop-first same-bar handling.",
-        "max_hold_bars": 96, "minimum_rr": 1.5,
+        "entry": (
+            f"POI retest/rejection is confirmed at candle close and executes at the next {base_minutes}M open; "
+            "no retrospective midpoint fill. Sweep POIs also execute next execution-bar open; "
+            "the 5M variant additionally evaluates the 15M POI -> first 5M swing MSS -> 5M FVG retest."
+        ),
+        "max_hold_bars": max_hold_bars, "max_hold_hours": 24, "minimum_rr": 1.5,
         "portfolio_selection_priority": priority,
         "segments": {
             name: {k: v for k, v in combined[name].items() if k != "trade_records"}
@@ -2178,15 +3182,36 @@ def run_backtest(candles, fee_bps=5.0, slippage_bps=2.0):
         },
         "trades": {name: combined[name]["trade_records"] for name in segments},
         "pd_filtered_trades": {name: pd_combined[name]["trade_records"] for name in segments},
+        "hierarchical_context_aligned_segments": {
+            name: {k: v for k, v in hierarchy_combined[name].items() if k != "trade_records"}
+            for name in segments
+        },
+        "hierarchical_context_aligned_trades": {
+            name: hierarchy_combined[name]["trade_records"] for name in segments
+        },
+        "direction_reversal_diagnostic": {
+            "signals": len(reversed_selected),
+            "skipped_invalid_mirrors": reversed_skipped,
+            "segments": {
+                name: {k: v for k, v in reversed_combined[name].items() if k != "trade_records"}
+                for name in segments
+            },
+            "trades": {
+                name: reversed_combined[name]["trade_records"] for name in segments
+            },
+            "method": "same selected signal timestamps; side flipped; stop/target distances mirrored around actual next-open or limit entry; same fees, slippage and stop-first rules",
+        },
         "strategies": strategy_results,
         "signal_sample": selected[-150:],
         "limitations": [
             "Guardeer-inspired mechanical approximation; discretionary visual judgement is not fully reproducible from OHLCV.",
             "Four Lecture 6 POIs, a separate Lecture 5 external-sweep/first-swing-CHoCH module, and five Lecture 7 advanced block modules are independently evaluated.",
             "Premium/Discount is reported as an ablation: raw entries retain HTF bias and 4H alignment; a second portfolio requires discount for longs and premium for shorts.",
+            "Lecture 11 parent-timeframe alignment is a separate ablation; lower-timeframe counter-trend labels are recorded as nested pullback context, not automatic HTF reversals.",
             "Mitigation/Breaker/Reclaim are mechanical approximations that need full-video visual validation.",
             "EQH/EQL pools require two confirmed near-equal swings; external PDH/PDL/EQH/EQL sweeps can trigger the Lecture 5 first-swing CHoCH module. BPR is opposing-FVG overlap; volume imbalance and Last Line of Defence remain contextual.",
-            "15M execution only; 1M/5M lower-timeframe refinement is not yet compared.",
+            "5M and 15M executions are compared as separate timeframe runs; the 5M run enables the 15M POI -> 5M first-swing MSS -> 5M FVG retest model. 1M refinement remains untested.",
+            "The direction-reversal result is a diagnostic only: it mirrors the original trade geometry and does not establish that contrarian trading is an independent strategy.",
             "Binance BTCUSDT spot OHLCV only; no Delta futures funding, mark price, leverage or liquidation model.",
             "Costs are deducted from each trade and fee sensitivity is reported separately.",
             "Chronological 60/20/20 segments are diagnostics, not proof of a persistent edge.",

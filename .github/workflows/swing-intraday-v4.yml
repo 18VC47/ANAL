@@ -1,0 +1,55 @@
+name: ChartLab Intraday Strategy Research V4
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - research/swing-intraday-v4
+    paths:
+      - 'trade_engine/swing_poi_backtest_v4.py'
+      - 'trade_engine/research_market_data.py'
+      - 'tests/test_swing_poi_backtest_v4.py'
+      - '.github/workflows/swing-intraday-v4.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chartlab-swing-intraday-v4
+  cancel-in-progress: false
+
+jobs:
+  test-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout isolated V4 research branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python -m pip install --upgrade pytest
+      - name: Run V4 strategy and lifecycle tests
+        run: python -m pytest -q tests/test_swing_poi_backtest_v4.py
+      - name: Run four-year BTCUSDT intraday experiments
+        run: |
+          python trade_engine/swing_poi_backtest_v4.py \
+            --days 1460 \
+            --max-candles 430000 \
+            --fee-bps 5 \
+            --slippage-bps 2 \
+            --output-dir reports/swing_intraday_v4
+      - name: Upload reports and trade-level audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chartlab-swing-intraday-v4
+          path: |
+            reports/swing_intraday_v4/swing_intraday_v4_report.json
+            reports/swing_intraday_v4/swing_intraday_v4_all_trades.csv
+          if-no-files-found: warn
+          retention-days: 30

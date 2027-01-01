@@ -1,0 +1,55 @@
+name: ChartLab Refined Swing POI Backtest
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - research/swing-poi-refine-v2
+    paths:
+      - 'trade_engine/swing_poi_backtest_v2.py'
+      - 'trade_engine/research_market_data.py'
+      - 'tests/test_swing_poi_backtest_v2.py'
+      - '.github/workflows/swing-poi-refine-v2.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chartlab-swing-poi-refined
+  cancel-in-progress: false
+
+jobs:
+  test-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout isolated refinement branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python -m pip install --upgrade pytest
+      - name: Run POI lifecycle and MSS tests
+        run: python -m pytest -q tests/test_swing_poi_backtest_v2.py
+      - name: Run four-year BTCUSDT refined swing POI backtest
+        run: |
+          python trade_engine/swing_poi_backtest_v2.py \
+            --days 1460 \
+            --max-candles 430000 \
+            --fee-bps 5 \
+            --slippage-bps 2 \
+            --output-dir reports/swing_poi_refined
+      - name: Upload refined report and trade audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chartlab-refined-swing-poi-backtest
+          path: |
+            reports/swing_poi_refined/swing_poi_refined_report.json
+            reports/swing_poi_refined/swing_poi_refined_all_trades.csv
+          if-no-files-found: warn
+          retention-days: 30

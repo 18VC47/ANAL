@@ -27,8 +27,6 @@ jobs:
     steps:
       - name: Checkout isolated V5 research branch
         uses: actions/checkout@v4
-        with:
-          ref: \${{ github.sha }}
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

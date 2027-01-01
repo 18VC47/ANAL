@@ -368,6 +368,7 @@ def main() -> None:
         },
         "topdown_entry_matrix_report": str(out / "topdown_entry_matrix_report.json") if args.topdown_entry_matrix else None,
         "topdown_entry_matrix_models": {name: model["segments"] for name, model in topdown_report.get("models", {}).items()},
+        "topdown_context_filter_models": {name: model["segments"] for name, model in topdown_report.get("context_filter_models", {}).items()},
         "topdown_entry_matrix_selection": topdown_report.get("selection"),
         "poi_lifecycle_charts_html": str(poi_chart_path),
         "poi_lifecycle": report["poi_lifecycle"],

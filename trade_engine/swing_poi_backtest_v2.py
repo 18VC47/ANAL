@@ -409,6 +409,14 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
             setup = None
             continue
 
+        # Cancel a stale setup immediately when the 4H structure flips, then
+        # allow a fresh, aligned POI touched on this same candle to seed a setup.
+        if setup is not None and (
+            (setup["side"] == "LONG" and trend != 1)
+            or (setup["side"] == "SHORT" and trend != -1)
+        ):
+            setup = None
+
         # The first-ever touch consumes a level, even against the active 4H bias.
         # Only zones touched on this candle and aligned with 4H structure can seed setup.
         if setup is None and touched_now:

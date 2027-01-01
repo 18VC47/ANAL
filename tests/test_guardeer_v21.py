@@ -10,7 +10,7 @@ from guardeer_v21 import (
     structure_map, intermediate_swings, first_full_fvg_fill,
     _poi_retest_geometry, _map_completed, _rvol, _select_filter_variant_on_train,
     idm_fvg_windows, _taker_buy_ratio, _poi_post_touch_metrics,
-    _out_of_sample_edge_gate,
+    _out_of_sample_edge_gate, _full_block_mitigation_hit,
 )
 
 
@@ -479,3 +479,13 @@ def test_holdout_gate_requires_minimum_sample_and_positive_net_edge():
     assert _out_of_sample_edge_gate({**good, "expectancy_r": 0.0}) is False
     assert _out_of_sample_edge_gate({**good, "max_drawdown_pct": 20.01}) is False
     assert _out_of_sample_edge_gate(None) is False
+
+
+
+def test_full_block_wick_mitigation_consumes_long_and_short_pois():
+    long_zone = {"side": "LONG", "full_low": 90.0, "full_high": 100.0}
+    short_zone = {"side": "SHORT", "full_low": 100.0, "full_high": 110.0}
+    assert not _full_block_mitigation_hit({"l": 90.01, "h": 99}, long_zone)
+    assert _full_block_mitigation_hit({"l": 89.99, "h": 99}, long_zone)
+    assert not _full_block_mitigation_hit({"l": 101, "h": 109.99}, short_zone)
+    assert _full_block_mitigation_hit({"l": 101, "h": 110.01}, short_zone)

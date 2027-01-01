@@ -91,7 +91,29 @@ def _fetch_archive_history(interval, days, max_candles, end_ms=None):
     month = first_month
     while (month.year, month.month) < (current_month.year, current_month.month):
         url = _archive_url(interval, month.year, month.month)
-        all_rows.extend(_download_archive_rows(url))
+        try:
+            all_rows.extend(_download_archive_rows(url))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            # Binance publishes completed monthly archives on the first Monday
+            # of the following month. At the start of a month, the prior month's
+            # ZIP may not exist yet; fall back to that month's completed daily ZIPs.
+            if month.month == 12:
+                next_month = month.replace(year=month.year + 1, month=1)
+            else:
+                next_month = month.replace(month=month.month + 1)
+            days_in_month = (next_month - month).days
+            for day_num in range(1, days_in_month + 1):
+                daily_url = _archive_url(interval, month.year, month.month, day_num)
+                try:
+                    all_rows.extend(_download_archive_rows(daily_url))
+                except urllib.error.HTTPError as daily_exc:
+                    if daily_exc.code == 404:
+                        raise RuntimeError(
+                            f"Monthly archive missing and daily fallback unavailable: {daily_url}"
+                        ) from daily_exc
+                    raise
         if month.month == 12:
             month = month.replace(year=month.year + 1, month=1)
         else:

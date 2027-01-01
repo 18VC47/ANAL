@@ -894,12 +894,13 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             "fvg_confluence": bool(zone.get("fvg_confluence")),
             "bpr_confluence": bool(zone.get("bpr_confluence")),
             "volume_imbalance_confluence": bool(zone.get("volume_imbalance_confluence")),
-            "status": "PENDING",
+            "status": "PENDING", "touch_window_complete": False,
         }
         poi_journal.append(audit)
         start = int(zone["first_5m_index"])
         end = min(len(candles5) - 100, start + max_poi_wait)
         if end <= start:
+            audit["touch_window_complete"] = False
             audit["status"] = "INSUFFICIENT_FORWARD_DATA"
             diagnostics["zones_considered"] += 1
             continue
@@ -927,6 +928,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             if invalid:
                 audit.update({
                     "status": "INVALIDATED_BEFORE_FIRST_TOUCH",
+                    "touch_window_complete": True,
                     "invalidated_index": i, "invalidated_close": round(close, 2),
                 })
                 break
@@ -953,6 +955,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                             "touch_rule": "50_PERCENT_MEAN_FAILED_CLOSE",
                             "effective_low": round(lo, 2),
                             "effective_high": round(hi, 2),
+                            **_poi_post_touch_metrics(candles5, zone, i, lo, hi),
                         })
                     break
             else:
@@ -963,6 +966,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             # allow a later retest to be cherry-picked as a fresh setup.
             audit.update({
                 "status": "FIRST_TOUCH_OBSERVED",
+                "touch_window_complete": True,
                 "first_touch_index": i,
                 "first_touch_time": int(bar["t"]),
                 "first_touch_open": round(_v(bar, "o"), 2),
@@ -1027,6 +1031,8 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                     "UNTOUCHED_EXPIRED" if end >= start + max_poi_wait
                     else "UNTOUCHED_AT_DATA_END"
                 )
+                audit["touch_window_complete"] = end >= start + max_poi_wait
+                audit["bars_observed_for_touch"] = max(0, end - start)
             continue
 
         touch15 = bisect_right(

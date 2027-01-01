@@ -153,7 +153,13 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
     htf_pivots = htf_swings
     htf_confirm = [p["confirm_t"] for p in htf_pivots]
     atrs = atr(base, 14)
-    active = deque(maxlen=250)
+    signal_bars = base if entry_minutes == 5 else aggregate(base, 15)
+    signal_close_times = [x["close_t"] for x in signal_bars]
+    htf_highs = [p for p in htf_pivots if p["kind"] == "supply"]
+    htf_lows = [p for p in htf_pivots if p["kind"] == "demand"]
+    htf_high_times = [p["confirm_t"] for p in htf_highs]
+    htf_low_times = [p["confirm_t"] for p in htf_lows]
+    active = deque(maxlen=1000)
     all_known = []
     consumed, invalidated = set(), set()
     trades = []
@@ -250,8 +256,16 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
                 if setup is not None and setup["zone_id"] == z["id"]:
                     setup = None
 
-        trend_idx = bisect.bisect_right(htf_confirm, now) - 1
-        trend = structure_direction(htf_pivots[:trend_idx+1], now) if trend_idx >= 0 else 0
+        hh = bisect.bisect_right(htf_high_times, now)
+        ll = bisect.bisect_right(htf_low_times, now)
+        trend = 0
+        if hh >= 2 and ll >= 2:
+            last_highs = htf_highs[hh-2:hh]
+            last_lows = htf_lows[ll-2:ll]
+            if last_highs[-1]["price"] < last_highs[-2]["price"] and last_lows[-1]["price"] < last_lows[-2]["price"]:
+                trend = -1
+            elif last_highs[-1]["price"] > last_highs[-2]["price"] and last_lows[-1]["price"] > last_lows[-2]["price"]:
+                trend = 1
         if trend == 0:
             setup = None
             continue
@@ -294,21 +308,23 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
             invalidated.add(z["id"]); setup = None
             continue
 
-        # Only evaluate the execution timeframe once its candle has closed.
-        signal_bar_close = ((b["close_t"] + 1) % entry_ms) == 0
+        # Only evaluate the execution timeframe once its complete candle has closed.
+        sig_idx = bisect.bisect_right(signal_close_times, now) - 1
+        signal_bar_close = sig_idx >= 0 and signal_close_times[sig_idx] == now
         if not signal_bar_close:
             continue
+        sbar = signal_bars[sig_idx]
         hi_idx = bisect.bisect_right(exec_high_times, now) - 1
         lo_idx = bisect.bisect_right(exec_low_times, now) - 1
         if setup["mss_level"] is None:
             if side == "LONG" and hi_idx >= 0:
                 p = exec_highs[hi_idx]
-                if p["pivot_t"] > setup["touch_t"] and b["c"] > p["price"]:
+                if p["pivot_t"] > setup["touch_t"] and sbar["c"] > p["price"]:
                     setup["mss_level"] = p["price"]
                     setup["confirm_t"] = now
             elif side == "SHORT" and lo_idx >= 0:
                 p = exec_lows[lo_idx]
-                if p["pivot_t"] > setup["touch_t"] and b["c"] < p["price"]:
+                if p["pivot_t"] > setup["touch_t"] and sbar["c"] < p["price"]:
                     setup["mss_level"] = p["price"]
                     setup["confirm_t"] = now
             continue
@@ -318,8 +334,8 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
             continue
         tolerance = max((atrs[i] or b["h"] - b["l"]) * 0.10, b["c"] * 0.00015)
         level = setup["mss_level"]
-        retest = b["l"] <= level + tolerance and b["h"] >= level - tolerance
-        hold = b["c"] > level if side == "LONG" else b["c"] < level
+        retest = sbar["l"] <= level + tolerance and sbar["h"] >= level - tolerance
+        hold = sbar["c"] > level if side == "LONG" else sbar["c"] < level
         if not (retest and hold):
             continue
 

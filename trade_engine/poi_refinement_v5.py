@@ -66,7 +66,7 @@ def _fvg_invalidated(bar, fvg):
 
 
 def choose_fvg(candles, fvgs, side, touch_index, mss_index,
-               mode="POST_MSS_24", post_wait=24):
+               mode="POST_MSS_24", post_wait=24, side_index=None):
     """Select only a fresh, causal displacement FVG for the chosen sequence.
 
     PRE_MSS_LAST_FRESH preserves the old rule but skips FVGs already mitigated
@@ -74,11 +74,17 @@ def choose_fvg(candles, fvgs, side, touch_index, mss_index,
     the MSS candle or shortly after it. HYBRID tries the fresh pre-MSS option,
     then the post-MSS option. No future touch is used to select an entry.
     """
-    by_side = [f for f in fvgs if f["side"] == side]
-    pre = sorted(
-        (f for f in by_side if touch_index < int(f["created_index"]) <= mss_index),
-        key=lambda x: int(x["created_index"]),
-    )
+    if side_index is None:
+        by_side = sorted(
+            (f for f in fvgs if f["side"] == side),
+            key=lambda x: int(x["created_index"]),
+        )
+        by_indices = [int(f["created_index"]) for f in by_side]
+    else:
+        by_side, by_indices = side_index[side]
+    pre_left = bisect.bisect_right(by_indices, int(touch_index))
+    pre_right = bisect.bisect_right(by_indices, int(mss_index))
+    pre = by_side[pre_left:pre_right]
     if mode in ("PRE_MSS_LAST_FRESH", "HYBRID_24"):
         for fvg in reversed(pre):
             created = int(fvg["created_index"])
@@ -97,12 +103,11 @@ def choose_fvg(candles, fvgs, side, touch_index, mss_index,
         wait = post_wait
         if mode == "POST_MSS_12":
             wait = min(wait, 12)
-        candidates = [
-            f for f in by_side
-            if mss_index <= int(f["created_index"]) <= mss_index + wait
-        ]
+        post_left = bisect.bisect_left(by_indices, int(mss_index))
+        post_right = bisect.bisect_right(by_indices, int(mss_index) + int(wait))
+        candidates = by_side[post_left:post_right]
         if candidates:
-            return min(candidates, key=lambda x: int(x["created_index"]))
+            return candidates[0]
     return None
 
 
@@ -228,6 +233,20 @@ def _make_signals(candles, mode, target_mode="PARENT",
     bias = build_bias_context(candles, execution_structure=structure5)
     zones15, fvgs15, obs15 = _build_zones(m15, map_structure(m15))
     fvgs5 = detect_fvgs(candles)
+    # Pre-index directional FVGs once. POI-to-MSS windows then use binary search
+    # instead of rescanning the entire multi-year 5m FVG list for every POI.
+    fvg5_side_index = {
+        side: (
+            sorted(
+                (f for f in fvgs5 if f["side"] == side),
+                key=lambda x: int(x["created_index"]),
+            ),
+            None,
+        )
+        for side in ("LONG", "SHORT")
+    }
+    for side, (items, _) in fvg5_side_index.items():
+        fvg5_side_index[side] = (items, [int(f["created_index"]) for f in items])
 
     h1_structure = map_structure(h1)
     h4_structure = map_structure(h4)
@@ -311,7 +330,7 @@ def _make_signals(candles, mode, target_mode="PARENT",
 
         fvg = choose_fvg(
             candles, fvgs5, side, touch_index, mss_index,
-            mode=mode, post_wait=post_wait,
+            mode=mode, post_wait=post_wait, side_index=fvg5_side_index,
         )
         if fvg is None:
             count("no_fresh_fvg_for_selected_mode")

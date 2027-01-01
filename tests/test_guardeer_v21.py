@@ -555,3 +555,24 @@ def test_countertrend_fallback_waits_for_post_touch_15m_choch():
     assert result == {"index": 8, "swing_index": 7, "level": 103.0, "kind": "CHOCH_UP"}
     assert _first_post_touch_choch([], structure, touch15=9, side="LONG") is None
 
+
+
+def test_simulate_can_backtest_predeclared_one_r_target_model():
+    candles = [
+        bar(0, 100.0, 100.2, 99.8, 100.0),
+        bar(1, 100.0, 100.4, 99.5, 100.2),
+        bar(2, 100.2, 101.2, 100.1, 101.0),
+        bar(3, 101.0, 101.1, 100.8, 101.0),
+    ]
+    signal = {
+        "signal_index": 0, "side": "LONG", "stop": 99.0,
+        "target": 101.0, "planned_rr": 1.0,
+    }
+    # Existing legacy runs remain at 1.5R by default; the new matrix can
+    # explicitly test a 1R model without changing old results.
+    assert simulate(candles, [signal], 0, len(candles), fee_bps=0,
+                    slippage_bps=0, max_hold=1) == []
+    trades = simulate(candles, [signal], 0, len(candles), fee_bps=0,
+                      slippage_bps=0, max_hold=1, min_rr=0.95)
+    assert len(trades) == 1
+    assert trades[0]["outcome"] == "WIN"

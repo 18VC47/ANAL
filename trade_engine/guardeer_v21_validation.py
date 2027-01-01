@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from research_market_data import fetch_history
-from guardeer_v21 import generate_signals, build_walk_forward_report
+from guardeer_v21 import generate_signals, build_walk_forward_report, simulate, summarise
 from poi_visual_reports import (
     summarise_poi_journal, write_poi_lifecycle_csv, write_trade_charts_html,
     write_poi_touch_charts_html,
@@ -20,6 +20,52 @@ def iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
 
 
+
+
+def build_topdown_entry_matrix_report(candles, signals_by_model, fee_bps=5.0, slippage_bps=2.0):
+    """Chronological 60/20/20 comparison; model gates use train/validation only."""
+    n = len(candles)
+    train_end, validation_end = int(n * .60), int(n * .80)
+    segments = {
+        "train": (0, train_end),
+        "validation": (train_end, validation_end),
+        "test": (validation_end, n),
+    }
+    report = {"split": {name: {"start_index": a, "end_index": b} for name, (a, b) in segments.items()},
+              "models": {}}
+    eligible = []
+    trade_records = {}
+    for name, model_signals in sorted(signals_by_model.items()):
+        model = {"candidate_signals": len(model_signals), "segments": {}}
+        for segment, (start, end) in segments.items():
+            trades = simulate(candles, model_signals, start, end,
+                              fee_bps=fee_bps, slippage_bps=slippage_bps,
+                              max_hold=288, min_rr=0.95)
+            stats = summarise(trades)
+            model["segments"][segment] = stats
+            if segment == "test":
+                trade_records[name] = trades
+        train, validation = model["segments"]["train"], model["segments"]["validation"]
+        pass_train = (train["trades"] >= 30 and train["win_rate_pct"] >= 50.0
+                      and train["profit_factor"] is not None and train["profit_factor"] > 1.0
+                      and train["expectancy_r"] is not None and train["expectancy_r"] > 0)
+        pass_validation = (validation["trades"] >= 10 and validation["win_rate_pct"] >= 50.0
+                           and validation["profit_factor"] is not None and validation["profit_factor"] > 1.0
+                           and validation["expectancy_r"] is not None and validation["expectancy_r"] > 0)
+        model["train_gate_passed"] = pass_train
+        model["validation_gate_passed"] = pass_validation
+        if pass_train and pass_validation:
+            eligible.append((train["expectancy_r"], train["profit_factor"], name))
+        report["models"][name] = model
+    report["selection"] = (
+        {"selected_on_train_and_validation": max(eligible)[2],
+         "rule": "At least 30 train trades and 10 validation trades; both segments require win rate >=50%, PF >1.0 and positive expectancy. Untouched test is never used for selection."}
+        if eligible else
+        {"selected_on_train_and_validation": None,
+         "rule": "No model passed >=30 train trades, >=10 validation trades, 50% win rate, PF >1.0 and positive expectancy in both segments. Test results are diagnostic only."}
+    )
+    return report, trade_records
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--days", type=int, default=730)
@@ -28,6 +74,8 @@ def main() -> None:
     parser.add_argument("--slippage-bps", type=float, default=2.0)
     parser.add_argument("--allow-1h-reversal", action="store_true",
                         help="Enable 1H countertrend fallback only after recent sweep + 15M CHoCH")
+    parser.add_argument("--topdown-entry-matrix", action="store_true",
+                        help="Run independent Daily/4H/1H context with 30M/15M/5M entry matrix")
     parser.add_argument("--output-dir", default="reports/guardeer_v2_1")
     args = parser.parse_args()
 
@@ -35,11 +83,19 @@ def main() -> None:
     if len(candles) < 5000:
         raise RuntimeError(f"Only {len(candles)} completed 5m candles retrieved")
     signals, diagnostics = generate_signals(
-        candles, allow_1h_reversal=args.allow_1h_reversal
+        candles, allow_1h_reversal=args.allow_1h_reversal,
+        enable_topdown_matrix=args.topdown_entry_matrix,
     )
     midpoint_close_signals = diagnostics.pop("midpoint_close_only_signals", [])
     mss_direct_signals = diagnostics.pop("mss_direct_signals", [])
     poi_journal = diagnostics.pop("poi_journal", [])
+    topdown_matrix = diagnostics.pop("topdown_entry_matrix", {})
+    topdown_report, topdown_test_trades = (
+        build_topdown_entry_matrix_report(candles, topdown_matrix,
+                                          fee_bps=args.fee_bps,
+                                          slippage_bps=args.slippage_bps)
+        if args.topdown_entry_matrix else ({}, {})
+    )
     diagnostics.pop("poi_status_counts", None)
     report = build_walk_forward_report(
         candles, signals, fee_bps=args.fee_bps, slippage_bps=args.slippage_bps
@@ -62,6 +118,7 @@ def main() -> None:
         "candidate_signals": len(midpoint_close_signals),
         "report": midpoint_report,
     }
+    report["topdown_entry_matrix"] = topdown_report
     report["signal_mode"] = {
         "allow_1h_reversal": args.allow_1h_reversal,
         "reversal_rule": "1H POI opposite/neutral to 4H is eligible only after a recent liquidity sweep and a completed 15M CHoCH in the entry direction.",
@@ -83,7 +140,29 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     report_path = out / "guardeer_v2_1_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    poi_path = write_poi_lifecycle_csv(
+    if args.topdown_entry_matrix:
+        matrix_json = out / "topdown_entry_matrix_report.json"
+        matrix_json.write_text(json.dumps(topdown_report, indent=2), encoding="utf-8")
+        matrix_csv = out / "topdown_entry_matrix_test_trades.csv"
+        matrix_fields = [
+            "model", "entry_time_utc", "exit_time_utc", "entry_tf", "setup_type",
+            "side", "poi_tf", "poi_module", "entry", "stop", "target", "exit",
+            "outcome", "net_pnl_10000", "net_pnl_for_100_inr_risk", "net_r",
+            "planned_rr", "daily_aligned", "h4_aligned", "h1_aligned",
+            "recent_liquidity_sweep", "context_score",
+        ]
+        with matrix_csv.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=matrix_fields, extrasaction="ignore")
+            writer.writeheader()
+            for model_name, trades in topdown_test_trades.items():
+                for trade in trades:
+                    writer.writerow({
+                        "model": model_name,
+                        "entry_time_utc": iso(candles[trade["entry_i"]]["t"]),
+                        "exit_time_utc": iso(candles[trade["exit_i"]]["t"]),
+                        **trade,
+                    })
+\n    poi_path = write_poi_lifecycle_csv(
         poi_journal, out / "guardeer_v2_1_poi_lifecycle.csv"
     )
 
@@ -226,7 +305,7 @@ def main() -> None:
             }
             for name, value in midpoint_report.get("strategies", {}).items()
         },
-        "poi_lifecycle_charts_html": str(poi_chart_path),
+        "topdown_entry_matrix_report": str(out / "topdown_entry_matrix_report.json") if args.topdown_entry_matrix else None,\n        "topdown_entry_matrix_models": {name: model["segments"] for name, model in topdown_report.get("models", {}).items()},\n        "topdown_entry_matrix_selection": topdown_report.get("selection"),\n        "poi_lifecycle_charts_html": str(poi_chart_path),
         "poi_lifecycle": report["poi_lifecycle"],
         "candles": len(candles),
         "diagnostics": diagnostics,

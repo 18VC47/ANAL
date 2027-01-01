@@ -36,7 +36,7 @@ The lifecycle CSV records the 4H/1H zone, first-touch candle, depth into the zon
 
 ## Ablations — not assumed rules
 
-EMA25/EMA50, 5M relative volume, Binance taker-buy pressure, daily candle-path direction, 30M structure alignment, and OTE proxy are separately evaluated. They are not stacked into the baseline unless an independent train-selected variant also passes both holdout gates. Binance taker-buy volume is a single-venue aggressor proxy, not full order flow or resting liquidity.
+EMA25/EMA50, 5M relative volume, Binance taker-buy pressure, daily candle-path direction, 30M structure alignment, and OTE proxy are separately evaluated. The 5M FVG retest also has a standalone midpoint-close-only ablation that removes only the directional-body requirement; it does not replace the strict baseline unless it independently passes both holdout gates. These filters/confirmations are not stacked into the baseline. Binance taker-buy volume is a single-venue aggressor proxy, not full order flow or resting liquidity.
 
 ## Known limitations
 

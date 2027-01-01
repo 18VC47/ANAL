@@ -5,9 +5,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trade_engine"))
 
 from smc_engine import (
-    _classify_structure_break, _first_external_sweep_choch, _metrics,
+    _classify_structure_break, _first_external_sweep_choch, _first_limit_retest_signal,
+    _last_opposing_block_before_choch, _select_first_fresh_ob_beyond_idm,
+    _zone_fresh_through, _daily_narrative_destination,
+    _index_daily_zone_first_touches,
+    _metrics, _nearest_liquidity_target, _prepare_nearest_liquidity_targets,
     _pd_location_aligned, _price_path_direction, _simulate, _zone_confluences,
-    aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
+    aggregate_intraday, aggregate_periods, audit_signal_fills, build_bias_context, confirmed_swings,
     detect_equal_liquidity_pools, detect_fvgs, detect_liquidity_sweeps,
     intermediate_swings, map_structure, run_backtest, validate_candles,
 )
@@ -98,6 +102,57 @@ def test_bos_requires_body_close_not_wick_only():
     assert not any(e["kind"] == "BOS_UP" and e["index"] == 7 for e in structure["events"])
 
 
+def test_indexed_nearest_liquidity_targets_match_exact_confirmed_pivot_scan():
+    candles = [
+        bar(0, 100, 101, 99, 100),
+        bar(1, 100, 102, 99, 100.5),
+        bar(2, 100.5, 103, 99, 101),
+        bar(3, 101, 102, 98, 100),
+        bar(4, 100, 103, 97, 102),
+        bar(5, 102, 104, 96, 98),
+    ]
+    structure = {
+        "short_highs": [
+            {"index": 0, "confirm_index": 1, "price": 105},
+            {"index": 2, "confirm_index": 3, "price": 103},
+            {"index": 4, "confirm_index": 5, "price": 107},
+        ],
+        "short_lows": [
+            {"index": 0, "confirm_index": 1, "price": 95},
+            {"index": 2, "confirm_index": 3, "price": 97},
+            {"index": 4, "confirm_index": 5, "price": 93},
+        ],
+    }
+    _prepare_nearest_liquidity_targets(candles, structure)
+    for i, candle in enumerate(candles):
+        entry = candle["c"]
+        context = {
+            "pdh": 110, "dealing_range_high": 120,
+            "pdl": 90, "dealing_range_low": 88,
+        }
+        expected_highs = [
+            p["price"] for p in structure["short_highs"]
+            if p["confirm_index"] < i and p["price"] > entry
+        ]
+        expected_lows = [
+            p["price"] for p in structure["short_lows"]
+            if p["confirm_index"] < i and p["price"] < entry
+        ]
+        high_options = [110, 120] + expected_highs
+        low_options = [90, 88] + expected_lows
+        assert _nearest_liquidity_target(candles, structure, context, i, "LONG", entry) == min(
+            [x for x in high_options if x > entry], default=None
+        )
+        assert _nearest_liquidity_target(candles, structure, context, i, "SHORT", entry) == max(
+            [x for x in low_options if x < entry], default=None
+        )
+
+    # Retest entries use a POI midpoint rather than the signal close; they must
+    # fall back to the exact price-filtered scan, not reuse the close cache.
+    context = {"pdh": 110, "dealing_range_high": 120}
+    assert _nearest_liquidity_target(candles, structure, context, 4, "LONG", 104.5) == 105
+
+
 def test_period_aggregation_discards_partial_period_and_keeps_complete_day():
     candles = [bar(i, 100, 102, 98, 101) for i in range(96)]
     daily = aggregate_periods(candles, "1d")
@@ -113,6 +168,30 @@ def test_weekly_and_monthly_period_boundaries_are_utc_calendar_periods():
     monthly = aggregate_periods(candles, "1mo")
     assert weekly and monthly
     assert monthly[0]["t"] == candles[0]["t"]
+
+
+def test_intraday_aggregation_from_5m_requires_complete_contiguous_group():
+    width = 5 * 60 * 1000
+    candles = [bar(i, 100 + i, 102 + i, 98 + i, 101 + i, width=width)
+               for i in range(3)]
+    fifteen = aggregate_intraday(candles, 15, base_minutes=5)
+    assert len(fifteen) == 1
+    assert fifteen[0]["o"] == candles[0]["o"]
+    assert fifteen[0]["c"] == candles[-1]["c"]
+    assert fifteen[0]["h"] == max(c["h"] for c in candles)
+    assert aggregate_intraday(candles[:1] + candles[2:], 15, base_minutes=5) == []
+
+
+def test_period_aggregation_supports_complete_five_minute_bars():
+    width = 5 * 60 * 1000
+    candles = [bar(i, 100, 102, 98, 101, width=width) for i in range(48)]
+    four_hour = aggregate_periods(candles, "4h", base_minutes=5)
+    assert len(four_hour) == 1
+    assert four_hour[0]["t"] == candles[0]["t"]
+    assert four_hour[0]["close_t"] == candles[-1]["close_t"]
+    # Automatic timeframe inference in bias context must not assume 15m bars.
+    context = build_bias_context(candles)
+    assert context["contexts"][0]["bias"] == "NEUTRAL"
 
 
 def test_bias_context_uses_only_completed_higher_timeframe_bars():
@@ -156,6 +235,53 @@ def test_next_open_execution_stop_first_and_costs():
     assert trades[0]["outcome"] == "LOSS"
     assert trades[0]["exit"] == 99
     assert trades[0]["fixed_10000_inr"]["fees_slippage_inr"] == 14.0
+
+
+def test_poi_retest_requires_first_fresh_touch_and_directional_rejection():
+    candles = [bar(i, 105, 106, 104, 105) for i in range(16)]
+    candles[14] = bar(14, 100.1, 101.3, 99.6, 100.6)
+    structure = {"short_highs": [], "short_lows": []}
+    bias = {"contexts": [
+        {"bias": "BULLISH", "h4_structure": "BULLISH",
+         "pdh": 110, "pdl": 90, "dealing_range_high": 110,
+         "dealing_range_low": 90}
+        for _ in candles
+    ]}
+    zone = {"low": 99, "high": 101, "mid": 100,
+            "created_index": 0, "source_index": 0, "kind": "OB"}
+    signal = _first_limit_retest_signal(
+        candles, structure, bias, zone, "LONG", "TEST_POI", "FRESH_RETEST",
+        start_index=1, max_wait=15, min_rr=1.0,
+    )
+    assert signal is not None
+    assert signal["signal_index"] == 14
+    assert signal["entry_mode"] == "NEXT_OPEN_AFTER_REJECTION"
+
+    consumed = [dict(c) for c in candles]
+    consumed[10] = bar(10, 99.5, 101.1, 99.3, 99.8)
+    no_later_revisit = _first_limit_retest_signal(
+        consumed, structure, bias, zone, "LONG", "TEST_POI", "CONSUMED_RETEST",
+        start_index=12, max_wait=15, min_rr=1.0,
+    )
+    assert no_later_revisit is None
+
+
+def test_simulate_rr_threshold_is_configurable_and_reports_1000_inr_notional():
+    candles = [
+        bar(0, 100, 101, 99, 100),
+        bar(1, 100, 101, 99.5, 100.5),
+        bar(2, 100.5, 102, 100, 101),
+    ]
+    signals = [{
+        "signal_index": 0, "side": "LONG", "stop": 99, "target": 102.4,
+        "setup": "RR_TEST", "poi_module": "TEST_POI",
+        "liquidity_source": "PDL", "bias": "BULLISH",
+    }]
+    assert _simulate(candles, signals, max_hold=2, min_rr=2.5) == []
+    trades = _simulate(candles, signals, max_hold=2, min_rr=2.0)
+    assert len(trades) == 1
+    assert trades[0]["fixed_1000_inr"]["position_notional_inr"] == 1000.0
+    assert trades[0]["fixed_1000_inr"]["fees_slippage_inr"] == 1.4
 
 
 def test_monthly_weekly_path_theory_ohlc_and_olhc():
@@ -346,3 +472,123 @@ def test_equal_low_sweep_requires_wick_through_and_close_back():
     contexts = [{"bias": "BULLISH", "pdh": 105, "pdl": 99.5} for _ in candles]
     events = detect_liquidity_sweeps(candles, structure, {"contexts": contexts})
     assert any(e["index"] == 7 and e["source"] == "EQUAL_LOW" and e["side"] == "LONG" for e in events)
+
+
+def test_poi2_selects_fresh_preexisting_ob_beyond_idm_and_skips_consumed_zone():
+    candles = [bar(i, 100, 100.5, 99.5, 100) for i in range(10)]
+    # The nearer OB was tapped and rejected; the next lower OB remains untouched.
+    candles[4] = bar(4, 98.8, 99.2, 98.2, 98.8)
+    candles[8] = bar(8, 99.6, 100.0, 99.3, 99.5)
+    blocks = [
+        {"kind": "AOB", "side": "LONG", "low": 98.0, "high": 99.0,
+         "created_index": 1, "mid": 98.5, "source_index": 1},
+        {"kind": "AOB", "side": "LONG", "low": 96.0, "high": 97.0,
+         "created_index": 2, "mid": 96.5, "source_index": 2},
+    ]
+    selected = _select_first_fresh_ob_beyond_idm(
+        candles, blocks, "LONG", level=100.0, idm_index=6, failed_at=8
+    )
+    assert selected is blocks[1]
+
+
+def test_poi3_finds_last_opposing_block_before_choch_not_only_event_bar_ob():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(10)]
+    candles[6] = bar(6, 100.5, 101.0, 98.0, 99.0)  # last opposing candle
+    candles[7] = bar(7, 99.0, 103.0, 98.8, 102.5)   # CHoCH displacement
+    event = {"kind": "CHOCH_UP", "index": 7, "side": "LONG"}
+    block = _last_opposing_block_before_choch(candles, event, [])
+    assert block is not None
+    assert block["kind"] == "AOB"
+    assert block["source_index"] == 6
+    assert block["created_index"] == 6
+    assert block["available_index"] == 7
+
+
+def test_bias_context_exposes_causal_fractal_narrative_and_ote_proxy():
+    candles = []
+    previous = 100.0
+    width = 5 * 60 * 1000
+    for i in range(90 * 24 * 12):
+        close = previous + 0.01 + 0.65 * math.sin(i / 17) + 0.25 * math.sin(i / 5)
+        op = previous
+        candles.append(bar(
+            i, op, max(op, close) + 0.12, min(op, close) - 0.12, close,
+            width=width,
+        ))
+        previous = close
+    structure = map_structure(candles)
+    context = build_bias_context(
+        candles, base_minutes=5, execution_structure=structure
+    )
+    latest = context["contexts"][-1]
+    assert latest["fractal_frames_available"] >= 2
+    assert latest["fractal_trend_4h"] != "UNAVAILABLE"
+    assert latest["fractal_trend_1h"] != "UNAVAILABLE"
+    assert latest["daily_narrative_side"] in ("BULLISH", "BEARISH", "NEUTRAL")
+    assert "dealing_range_high" not in latest or latest["dealing_range_high"] >= latest["dealing_range_low"]
+    assert latest["ote_proxy_source"] == "20_COMPLETED_DAY_RANGE_NOT_IMPULSE_LEG"
+    assert "15m" in context["timeframes"]
+
+
+
+def test_poi3_block_is_consumed_if_it_was_tapped_before_choch_confirmation():
+    candles = [bar(i, 100, 101, 99, 100) for i in range(10)]
+    candles[6] = bar(6, 100.5, 101.0, 98.0, 99.0)  # source opposing candle
+    candles[7] = bar(7, 99.5, 100.2, 98.9, 100.0)  # intervening touch
+    event = {"kind": "CHOCH_UP", "index": 8, "side": "LONG"}
+    block = _last_opposing_block_before_choch(candles, event, [])
+    assert block is not None
+    assert block["created_index"] == 6
+    assert block["available_index"] == 8
+    assert not _zone_fresh_through(candles, block, "LONG", event["index"])
+
+
+def test_simulator_preserves_lecture_context_tags_in_trade_record():
+    candles = [
+        bar(0, 100, 101, 99.5, 100.7),
+        bar(1, 100, 102.8, 99.8, 102.5),
+        bar(2, 102.5, 104, 102, 103.5),
+    ]
+    signal = {
+        "signal_index": 0, "side": "LONG", "entry_mode": "NEXT_OPEN_AFTER_REJECTION",
+        "entry_reference": 100, "confirmation_close": 100.7,
+        "stop": 99, "target": 103,
+        "setup": "TEST", "poi_module": "TEST_POI",
+        "liquidity_source": "PDL", "bias": "BULLISH",
+        "fractal_aligned": True, "narrative_aligned": True,
+        "ote_aligned": False, "lecture_1_11_context_aligned": True,
+        "fractal_trend_signature": "1d:BULLISH|4h:BULLISH",
+    }
+    trades = _simulate(candles, [signal], max_hold=3)
+    assert len(trades) == 1
+    assert trades[0]["fractal_aligned"] is True
+    assert trades[0]["narrative_aligned"] is True
+    assert trades[0]["ote_aligned"] is False
+    assert trades[0]["lecture_1_11_context_aligned"] is True
+    assert trades[0]["fractal_trend_signature"] == "1d:BULLISH|4h:BULLISH"
+
+
+
+def test_daily_narrative_preindexed_zone_is_available_until_its_first_touch():
+    daily = [
+        {"t": i, "o": 85, "h": 87, "l": 83, "c": 85}
+        for i in range(5)
+    ]
+    daily[1] = {"t": 1, "o": 85, "h": 88, "l": 84, "c": 86}
+    daily[3] = {"t": 3, "o": 86, "h": 92, "l": 90.5, "c": 91}
+    zone = {
+        "kind": "FVG", "low": 90.0, "high": 91.0, "created_index": 1,
+    }
+    indexed = _index_daily_zone_first_touches(daily, [zone])
+    assert indexed[0][1] == 3
+
+    structure = {"short_highs": [], "short_lows": []}
+    before_touch = _daily_narrative_destination(
+        daily, 2, "LONG", structure, indexed
+    )
+    after_touch = _daily_narrative_destination(
+        daily, 3, "LONG", structure, indexed
+    )
+    assert before_touch["kind"] == "FVG"
+    assert before_touch["level"] == 90.0
+    assert after_touch["kind"] is None

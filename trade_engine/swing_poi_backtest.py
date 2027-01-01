@@ -56,14 +56,18 @@ def confirmed_pivots(bars, left=2, right=2, source=""):
         right_bars = bars[i+1:i+right+1]
         if b["h"] > max(x["h"] for x in left_bars) and b["h"] >= max(x["h"] for x in right_bars):
             zlo = max(b["o"], b["c"])
-            highs.append({"kind": "supply", "pivot_i": i, "pivot_t": b["t"],
-                          "confirm_t": right_bars[-1]["close_t"],
-                          "price": b["h"], "low": zlo, "high": b["h"], "source": source})
+            # Any overlap during the two right-hand confirmation candles means
+            # the level was already retested before it became knowable.
+            if not any(r["l"] <= b["h"] and r["h"] >= zlo for r in right_bars):
+                highs.append({"kind": "supply", "pivot_i": i, "pivot_t": b["t"],
+                              "confirm_t": right_bars[-1]["close_t"],
+                              "price": b["h"], "low": zlo, "high": b["h"], "source": source})
         if b["l"] < min(x["l"] for x in left_bars) and b["l"] <= min(x["l"] for x in right_bars):
             zhi = min(b["o"], b["c"])
-            lows.append({"kind": "demand", "pivot_i": i, "pivot_t": b["t"],
-                         "confirm_t": right_bars[-1]["close_t"],
-                         "price": b["l"], "low": b["l"], "high": zhi, "source": source})
+            if not any(r["l"] <= zhi and r["h"] >= b["l"] for r in right_bars):
+                lows.append({"kind": "demand", "pivot_i": i, "pivot_t": b["t"],
+                             "confirm_t": right_bars[-1]["close_t"],
+                             "price": b["l"], "low": b["l"], "high": zhi, "source": source})
     return sorted(highs + lows, key=lambda x: (x["confirm_t"], x["pivot_t"]))
 
 
@@ -124,7 +128,7 @@ def _target_zone(all_zones, side, entry, now, consumed, invalidated):
     target_kind = "supply" if side == "LONG" else "demand"
     for z in all_zones:
         zid = z["id"]
-        if z["kind"] != target_kind or z["confirm_t"] > now or zid in consumed or zid in invalidated:
+        if z["kind"] != target_kind or z["confirm_t"] > now or zid in consumed or zid in invalidated or z.get("touched"):
             continue
         level = z["low"] if side == "LONG" else z["high"]
         if side == "LONG" and level > entry:
@@ -272,7 +276,7 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
 
         # First POI retest in the direction of the 4H swing structure.
         if setup is None:
-            possible = []
+            chosen = None
             for z in reversed(active):
                 if z["id"] in consumed or z["id"] in invalidated or z.get("touched"):
                     continue
@@ -281,15 +285,15 @@ def run_variant(base, zones_1h, zones_4h, swings_exec, htf_swings,
                 if trend == -1 and z["kind"] != "supply":
                     continue
                 if b["l"] <= z["high"] and b["h"] >= z["low"]:
-                    if trend == 1 and b["c"] < z["low"]:
-                        invalidated.add(z["id"]); z["touched"] = True; continue
-                    if trend == -1 and b["c"] > z["high"]:
-                        invalidated.add(z["id"]); z["touched"] = True; continue
-                    possible.append(z)
-            if possible:
-                z = possible[0]
-                z["touched"] = True
-                setup = {"zone_id": z["id"], "zone": z, "side": "LONG" if trend == 1 else "SHORT",
+                    z["touched"] = True
+                    if (trend == 1 and b["c"] < z["low"]) or (trend == -1 and b["c"] > z["high"]):
+                        invalidated.add(z["id"])
+                        continue
+                    chosen = z
+                    break
+            if chosen is not None:
+                setup = {"zone_id": chosen["id"], "zone": chosen,
+                         "side": "LONG" if trend == 1 else "SHORT",
                          "touch_t": b["t"], "touch_i": i, "mss_level": None,
                          "confirm_t": None, "bars_waited": 0}
 

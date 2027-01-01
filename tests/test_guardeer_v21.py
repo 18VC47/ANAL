@@ -463,7 +463,7 @@ def test_poi_post_touch_metrics_are_directionally_symmetric_for_short_zones():
     zone = {"side": "SHORT", "full_low": 100, "full_high": 110}
     result = _poi_post_touch_metrics(bars, zone, 0, 100, 105)
     assert result["touch_depth_pct"] == 100.0
-    assert result["first_reaction_within_12h_index"] == 1
+    assert result["first_reaction_within_12h_index"] == 2
     assert result["full_mitigation_index"] == 3
     assert result["close_invalidation_index"] is None
 

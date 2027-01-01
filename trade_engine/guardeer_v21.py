@@ -698,6 +698,35 @@ def detect_bprs(fvgs: list[dict]) -> list[dict]:
     return out
 
 
+def _mss_direct_plan(side: str, reference_entry: float, poi_low: float,
+                      poi_high: float, mss_level: float, atr: float,
+                      target: float, min_rr: float = 1.5) -> dict | None:
+    """Build a no-FVG-retest plan after a confirmed 15M MSS."""
+    buffer = 0.10 * float(atr)
+    if side == "LONG":
+        stop = min(float(poi_low), float(mss_level)) - buffer
+        risk = float(reference_entry) - stop
+        reward = float(target) - float(reference_entry)
+    elif side == "SHORT":
+        stop = max(float(poi_high), float(mss_level)) + buffer
+        risk = stop - float(reference_entry)
+        reward = float(reference_entry) - float(target)
+    else:
+        return None
+    if risk <= 0 or reward <= 0:
+        return None
+    rr = reward / risk
+    if rr < float(min_rr):
+        return None
+    return {
+        "stop": round(stop, 8),
+        "target": round(float(target), 8),
+        "risk": round(risk, 8),
+        "reward": round(reward, 8),
+        "planned_rr": round(rr, 4),
+    }
+
+
 def _fvg_retest_confirmation(candle: dict, side: str, midpoint: float) -> tuple[bool, bool]:
     """Return (midpoint_reclaimed, directional_body_confirmed) for first FVG retest."""
     close = _v(candle, "c")

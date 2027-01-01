@@ -13,7 +13,7 @@ import csv
 import json
 from pathlib import Path
 
-from market_data import fetch_history
+from research_market_data import fetch_history
 from smc_engine import (
     aggregate_intraday, map_structure, detect_fvgs, detect_order_blocks,
     build_bias_context, atr_series, _prepare_nearest_liquidity_targets,
@@ -497,13 +497,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--days", type=int, default=1460)
     parser.add_argument("--max-candles", type=int, default=430000)
-    parser.add_argument("--source", choices=("api", "archive", "auto"), default="archive")
     parser.add_argument("--fee-bps", type=float, default=5.0)
     parser.add_argument("--slippage-bps", type=float, default=2.0)
     parser.add_argument("--output-dir", default="reports/poi_refinement_v5")
     args = parser.parse_args()
 
-    candles = fetch_history("5m", args.days, max_candles=args.max_candles, source=args.source)
+    candles = fetch_history("5m", days=args.days, max_candles=args.max_candles)
     if len(candles) < args.days * 288 * 0.95:
         raise RuntimeError(f"Insufficient 5m history: {len(candles)} candles")
     gaps = sum(
@@ -595,7 +594,7 @@ def main():
     report = {
         "engine": "ChartLab POI Refinement V5",
         "symbol": "BTCUSDT",
-        "source": args.source,
+        "source": "Binance public klines API",
         "timeframe": "5m",
         "time_range_utc": {"start": start_utc, "end": end_utc},
         "candles": len(candles),

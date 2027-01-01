@@ -1,0 +1,59 @@
+name: ChartLab Top-Down Entry Matrix Research
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/topdown-entry-matrix-v1]
+    paths:
+      - 'trade_engine/guardeer_v21.py'
+      - 'trade_engine/guardeer_v21_validation.py'
+      - 'tests/**'
+      - '.github/workflows/topdown-entry-matrix.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chartlab-topdown-entry-matrix
+  cancel-in-progress: false
+
+jobs:
+  test-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test runner
+        run: python -m pip install --upgrade pytest
+      - name: Run complete test suite
+        run: python -m pytest -q
+      - name: Run two-year top-down 5M validation
+        run: |
+          python trade_engine/guardeer_v21_validation.py \
+            --days 730 \
+            --max-candles 220000 \
+            --fee-bps 5 \
+            --slippage-bps 2 \
+            --allow-1h-reversal \
+            --topdown-entry-matrix \
+            --output-dir reports/topdown_entry_matrix
+      - name: Upload all top-down reports and trades
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chartlab-topdown-entry-matrix
+          path: |
+            reports/topdown_entry_matrix/guardeer_v2_1_report.json
+            reports/topdown_entry_matrix/topdown_entry_matrix_report.json
+            reports/topdown_entry_matrix/topdown_entry_matrix_test_trades.csv
+            reports/topdown_entry_matrix/guardeer_v2_1_poi_lifecycle.csv
+            reports/topdown_entry_matrix/guardeer_v2_1_poi_lifecycle_charts.html
+          if-no-files-found: warn
+          retention-days: 30

@@ -924,30 +924,39 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             use_mean_threshold = mean_threshold is not None
             close = _v(bar, "c")
             invalid = close < lo if side == "LONG" else close > hi
-            if use_mean_threshold:
-                threshold = float(mean_threshold)
-                touched = _v(bar, "l") <= threshold <= _v(bar, "h")
-                # Main threshold is the 50% level of the complete grouped block.
-                if side == "LONG" and close < threshold:
-                    audit.update({
-                        "status": "INVALIDATED_ON_OR_BEFORE_FIRST_TOUCH",
-                        "invalidated_index": i, "invalidated_close": round(close, 2),
-                    })
-                    break
-                if side == "SHORT" and close > threshold:
-                    audit.update({
-                        "status": "INVALIDATED_ON_OR_BEFORE_FIRST_TOUCH",
-                        "invalidated_index": i, "invalidated_close": round(close, 2),
-                    })
-                    break
-            else:
-                touched = _v(bar, "l") <= hi and _v(bar, "h") >= lo
             if invalid:
                 audit.update({
                     "status": "INVALIDATED_BEFORE_FIRST_TOUCH",
                     "invalidated_index": i, "invalidated_close": round(close, 2),
                 })
                 break
+            if use_mean_threshold:
+                threshold = float(mean_threshold)
+                touched = _v(bar, "l") <= threshold <= _v(bar, "h")
+                # Main threshold is the 50% level of the complete grouped block.
+                if (side == "LONG" and close < threshold) or (
+                    side == "SHORT" and close > threshold
+                ):
+                    audit["status"] = (
+                        "FIRST_TOUCH_CLOSED_THROUGH_MEAN"
+                        if touched else "MEAN_THRESHOLD_CROSSED_WITHOUT_BAR_INTERSECTION"
+                    )
+                    if touched:
+                        audit.update({
+                            "first_touch_index": i,
+                            "first_touch_time": int(bar["t"]),
+                            "first_touch_open": round(_v(bar, "o"), 2),
+                            "first_touch_high": round(_v(bar, "h"), 2),
+                            "first_touch_low": round(_v(bar, "l"), 2),
+                            "first_touch_close": round(close, 2),
+                            "bars_to_first_touch": i - start,
+                            "touch_rule": "50_PERCENT_MEAN_FAILED_CLOSE",
+                            "effective_low": round(lo, 2),
+                            "effective_high": round(hi, 2),
+                        })
+                    break
+            else:
+                touched = _v(bar, "l") <= hi and _v(bar, "h") >= lo
             if not touched:
                 continue
             # The first geometric touch consumes this POI. Context failure must not

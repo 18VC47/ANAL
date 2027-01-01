@@ -600,6 +600,42 @@ def _first_post_touch_mss(bars15: list[dict], structure15: dict, touch15: int,
     return None
 
 
+def _first_post_touch_prior_swing_break(bars: list[dict], structure: dict,
+                                        touch_index: int, side: str,
+                                        max_wait: int = 48):
+    """Break the latest still-unbroken confirmed swing that existed before POI touch.
+
+    This avoids waiting for an entirely new post-touch pivot to form. A pivot is
+    eligible only when confirmed strictly before the touch candle and not already
+    broken by a completed close before the POI interaction.
+    """
+    pivots = structure["highs"] if side == "LONG" else structure["lows"]
+    chosen = None
+    for pivot in reversed(pivots):
+        confirmed = int(pivot["confirm_index"])
+        if confirmed >= touch_index:
+            continue
+        level = float(pivot["price"])
+        broken_before_touch = any(
+            (_v(bars[k], "c") > level if side == "LONG" else _v(bars[k], "c") < level)
+            for k in range(confirmed + 1, touch_index + 1)
+        )
+        if not broken_before_touch:
+            chosen = pivot
+            break
+    if chosen is None:
+        return None
+    level = float(chosen["price"])
+    end = min(len(bars), touch_index + max_wait + 1)
+    for i in range(touch_index + 1, end):
+        close = _v(bars[i], "c")
+        broken = close > level if side == "LONG" else close < level
+        if broken:
+            return {"index": i, "swing_index": int(chosen["index"]),
+                    "level": level, "kind": "PRIOR_SWING_BREAK"}
+    return None
+
+
 def _first_post_touch_choch(bars15: list[dict], structure15: dict, touch15: int,
                             side: str, max_wait: int = 48):
     """Return the first completed 15m CHoCH in the reversal direction after a POI touch."""
@@ -1214,11 +1250,11 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                     touch15_idx = bisect_right(close15_times, int(candles5[touch_index]["close_t"])) - 1
                     touch30_idx = bisect_right(close30_times, int(candles5[touch_index]["close_t"])) - 1
                     touch5_idx = touch_index
-                    reversal_choch = (
-                        _first_post_touch_choch(candles15, structure15, touch15_idx, side, 48)
+                    reversal_shift_15 = (
+                        _first_post_touch_prior_swing_break(candles15, structure15, touch15_idx, side, 48)
                         if countertrend and touch15_idx >= 0 else None
                     )
-                    if not countertrend or reversal_choch is not None:
+                    if not countertrend or reversal_shift_15 is not None:
                         # If Daily opposes but 4H/1H agree, do not kill a valid intraday
                         # continuation. Daily path is recorded as context, not a hard gate.
                         daily_dir_touch = daily_direction[touch_d1i]
@@ -1239,9 +1275,9 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                             if tf_touch < 0:
                                 continue
                             if countertrend and entry_tf == "15M":
-                                confirmation = reversal_choch
+                                confirmation = reversal_shift_15
                             else:
-                                confirmation = _first_post_touch_mss(
+                                confirmation = _first_post_touch_prior_swing_break(
                                     tf_bars, tf_structure, tf_touch, side, max_wait
                                 )
                             if confirmation is None:
@@ -1325,7 +1361,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                 model = f"{entry_tf}_RR_{target_rr:.2f}"
                                 topdown_matrix[model].append({
                                     "signal_index": signal_index, "side": side,
-                                    "entry_tf": entry_tf, "setup_type": "1H_4H_REVERSAL" if countertrend else "HTF_CONTINUATION",
+                                    "entry_tf": entry_tf, "setup_type": "SWEEP_PLUS_15M_PRIOR_SWING_SHIFT" if countertrend else "HTF_CONTINUATION_PRIOR_SWING_BREAK",\n                                    "confirmation_rule": "15M prior swing break after sweep" if countertrend and entry_tf == "15M" else "prior confirmed swing break",
                                     "poi_tf": zone["source_tf"], "poi_module": zone["kind"],
                                     "poi_created_index": int(zone["created_index"]),
                                     "touch_index": int(touch_index),

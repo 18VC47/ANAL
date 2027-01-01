@@ -698,6 +698,13 @@ def detect_bprs(fvgs: list[dict]) -> list[dict]:
     return out
 
 
+def _full_block_mitigation_hit(candle: dict, zone: dict) -> bool:
+    """A wick through the far edge consumes the entire OB/AOB block."""
+    if zone["side"] == "LONG":
+        return _v(candle, "l") <= float(zone["full_low"])
+    return _v(candle, "h") >= float(zone["full_high"])
+
+
 def _poi_post_touch_metrics(candles: list[dict], zone: dict, touch_index: int,
                              effective_low: float, effective_high: float,
                              horizon_bars: int = 288) -> dict:
@@ -924,6 +931,48 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
             lo, hi, mean_threshold = _poi_retest_geometry(zone, first_fill, i)
             use_mean_threshold = mean_threshold is not None
             close = _v(bar, "c")
+            # The full block's far edge can be wicked through before the
+            # active OB/AOB retest geometry is accepted. Such a zone is spent,
+            # even when it closes back inside the original block.
+            if _full_block_mitigation_hit(bar, zone):
+                if use_mean_threshold:
+                    threshold = float(mean_threshold)
+                    touched = _v(bar, "l") <= threshold <= _v(bar, "h")
+                else:
+                    touched = _v(bar, "l") <= hi and _v(bar, "h") >= lo
+                audit.update({
+                    "full_mitigation_index": i,
+                    "full_mitigation_time": int(bar["t"]),
+                    "close_invalidated_at_full_mitigation": (
+                        close < float(zone["full_low"]) if side == "LONG"
+                        else close > float(zone["full_high"])
+                    ),
+                })
+                if touched:
+                    audit.update({
+                        "status": "FULLY_MITIGATED_AT_FIRST_TOUCH",
+                        "touch_window_complete": True,
+                        "first_touch_index": i,
+                        "first_touch_time": int(bar["t"]),
+                        "first_touch_open": round(_v(bar, "o"), 2),
+                        "first_touch_high": round(_v(bar, "h"), 2),
+                        "first_touch_low": round(_v(bar, "l"), 2),
+                        "first_touch_close": round(close, 2),
+                        "bars_to_first_touch": i - start,
+                        "touch_rule": "FULL_BLOCK_FAR_EDGE",
+                        "effective_low": round(lo, 2),
+                        "effective_high": round(hi, 2),
+                        **_poi_post_touch_metrics(candles5, zone, i, lo, hi),
+                        "full_mitigation_index": i,
+                        "fully_mitigated_within_24h": True,
+                        "full_mitigation_at_first_touch": True,
+                    })
+                    diagnostics["poi_first_touches"] += 1
+                    diagnostics["poi_fully_mitigated_at_first_touch"] += 1
+                else:
+                    audit["status"] = "FULLY_MITIGATED_BEFORE_FIRST_TOUCH"
+                    diagnostics["poi_fully_mitigated_before_touch"] += 1
+                break
             invalid = close < lo if side == "LONG" else close > hi
             if invalid:
                 audit.update({

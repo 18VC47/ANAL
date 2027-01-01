@@ -1,4 +1,5 @@
 name: ChartLab Top-Down Entry Matrix Research
+# Re-run after syntax-boundary repair in the isolated strategy module.
 
 on:
   workflow_dispatch:

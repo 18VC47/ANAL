@@ -13,6 +13,7 @@ from guardeer_v21 import (
     _out_of_sample_edge_gate, _full_block_mitigation_hit,
     _fvg_retest_confirmation, _mss_direct_plan,
     _first_post_touch_choch, _is_1h_reversal_allowed,
+    _first_post_touch_prior_swing_break,
 )
 
 
@@ -576,3 +577,22 @@ def test_simulate_can_backtest_predeclared_one_r_target_model():
                       slippage_bps=0, max_hold=1, min_rr=0.95)
     assert len(trades) == 1
     assert trades[0]["outcome"] == "WIN"
+
+
+def test_prior_swing_break_uses_only_previously_confirmed_unbroken_pivot():
+    bars = [
+        bar(0, 100.0, 100.4, 99.8, 100.0),
+        bar(1, 100.0, 100.5, 99.9, 100.1),
+        bar(2, 100.1, 100.3, 99.8, 100.0),
+        bar(3, 100.0, 100.6, 99.9, 100.2),
+        bar(4, 100.2, 101.2, 100.1, 101.1),
+    ]
+    structure = {
+        "highs": [{"index": 1, "confirm_index": 2, "price": 101.0}],
+        "lows": [],
+    }
+    result = _first_post_touch_prior_swing_break(bars, structure, 3, "LONG", 10)
+    assert result == {"index": 4, "swing_index": 1, "level": 101.0, "kind": "PRIOR_SWING_BREAK"}
+    # If the same pivot had already been broken before POI touch, it is stale.
+    bars[3] = bar(3, 100.0, 101.2, 99.9, 101.1)
+    assert _first_post_touch_prior_swing_break(bars, structure, 3, "LONG", 10) is None

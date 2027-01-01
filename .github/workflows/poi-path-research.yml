@@ -64,5 +64,7 @@ jobs:
             reports/poi_path_audit/guardeer_v2_1_poi_lifecycle_charts.html
             reports/poi_path_audit/guardeer_v2_1_midpoint_only_test_trades.csv
             reports/poi_path_audit/guardeer_v2_1_midpoint_only_trade_charts.html
+            reports/poi_path_audit/guardeer_v2_1_mss_direct_test_trades.csv
+            reports/poi_path_audit/guardeer_v2_1_mss_direct_trade_charts.html
           if-no-files-found: warn
           retention-days: 30

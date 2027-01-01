@@ -12,6 +12,7 @@ from research_market_data import fetch_history
 from guardeer_v21 import generate_signals, build_walk_forward_report
 from poi_visual_reports import (
     summarise_poi_journal, write_poi_lifecycle_csv, write_trade_charts_html,
+    write_poi_touch_charts_html,
 )
 
 
@@ -112,6 +113,9 @@ def main() -> None:
     chart_path = write_trade_charts_html(
         candles, base_test_trades, out / "guardeer_v2_1_poi_trade_charts.html"
     )
+    poi_chart_path = write_poi_touch_charts_html(
+        candles, poi_journal, out / "guardeer_v2_1_poi_lifecycle_charts.html"
+    )
 
     print("GUARDEER_V2_1_SUMMARY=" + json.dumps({
         "report": str(report_path),
@@ -119,6 +123,7 @@ def main() -> None:
         "poi_lifecycle_csv": str(poi_path),
         "test_trades_csv": str(trades_path),
         "trade_charts_html": str(chart_path),
+        "poi_lifecycle_charts_html": str(poi_chart_path),
         "poi_lifecycle": report["poi_lifecycle"],
         "candles": len(candles),
         "diagnostics": diagnostics,

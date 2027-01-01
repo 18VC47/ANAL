@@ -33,11 +33,21 @@ def main() -> None:
     if len(candles) < 5000:
         raise RuntimeError(f"Only {len(candles)} completed 5m candles retrieved")
     signals, diagnostics = generate_signals(candles)
+    midpoint_close_signals = diagnostics.pop("midpoint_close_only_signals", [])
     poi_journal = diagnostics.pop("poi_journal", [])
     diagnostics.pop("poi_status_counts", None)
     report = build_walk_forward_report(
         candles, signals, fee_bps=args.fee_bps, slippage_bps=args.slippage_bps
     )
+    midpoint_report = build_walk_forward_report(
+        candles, midpoint_close_signals,
+        fee_bps=args.fee_bps, slippage_bps=args.slippage_bps
+    )
+    report["midpoint_close_only_ablation"] = {
+        "confirmation": "First 5M FVG retest closes back through the FVG midpoint; candle body direction is not required.",
+        "candidate_signals": len(midpoint_close_signals),
+        "report": midpoint_report,
+    }
     report["poi_lifecycle"] = summarise_poi_journal(poi_journal)
     report["start_utc"] = iso(candles[0]["t"])
     report["end_utc"] = iso(candles[-1]["close_t"])
@@ -110,9 +120,32 @@ def main() -> None:
         report.get("strategies", {}).get("SMC_BASE", {})
         .get("segments", {}).get("test", {}).get("trade_records", [])
     )
+    midpoint_test_trades = (
+        midpoint_report.get("strategies", {}).get("SMC_BASE", {})
+        .get("segments", {}).get("test", {}).get("trade_records", [])
+    )
     chart_path = write_trade_charts_html(
         candles, base_test_trades, out / "guardeer_v2_1_poi_trade_charts.html"
     )
+    midpoint_chart_path = write_trade_charts_html(
+        candles, midpoint_test_trades,
+        out / "guardeer_v2_1_midpoint_only_trade_charts.html"
+    )
+    midpoint_trades_path = out / "guardeer_v2_1_midpoint_only_test_trades.csv"
+    with midpoint_trades_path.open("w", newline="", encoding="utf-8") as handle:
+        fields = [
+            "entry_time_utc", "exit_time_utc", "side", "poi_module", "poi_tf",
+            "entry", "stop", "target", "exit", "outcome", "net_pnl_10000",
+            "net_pnl_for_100_inr_risk", "net_r", "rvol_5m", "taker_pressure",
+        ]
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for trade in midpoint_test_trades:
+            writer.writerow({
+                "entry_time_utc": iso(candles[trade["entry_i"]]["t"]),
+                "exit_time_utc": iso(candles[trade["exit_i"]]["t"]),
+                **trade,
+            })
     poi_chart_path = write_poi_touch_charts_html(
         candles, poi_journal, out / "guardeer_v2_1_poi_lifecycle_charts.html"
     )
@@ -123,6 +156,19 @@ def main() -> None:
         "poi_lifecycle_csv": str(poi_path),
         "test_trades_csv": str(trades_path),
         "trade_charts_html": str(chart_path),
+        "midpoint_only_trade_charts_html": str(midpoint_chart_path),
+        "midpoint_only_test_trades_csv": str(midpoint_trades_path),
+        "midpoint_close_only_candidate_signals": len(midpoint_close_signals),
+        "midpoint_close_only_selection": midpoint_report.get("train_only_filter_selection"),
+        "midpoint_close_only_test": {
+            name: {
+                key: value["segments"]["test"].get(key)
+                for key in ("trades", "wins", "losses", "win_rate_pct",
+                            "profit_factor", "expectancy_r",
+                            "fixed_10000_net_pnl_inr", "max_drawdown_pct")
+            }
+            for name, value in midpoint_report.get("strategies", {}).items()
+        },
         "poi_lifecycle_charts_html": str(poi_chart_path),
         "poi_lifecycle": report["poi_lifecycle"],
         "candles": len(candles),

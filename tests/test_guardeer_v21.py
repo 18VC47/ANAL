@@ -12,6 +12,7 @@ from guardeer_v21 import (
     idm_fvg_windows, _taker_buy_ratio, _poi_post_touch_metrics,
     _out_of_sample_edge_gate, _full_block_mitigation_hit,
     _fvg_retest_confirmation, _mss_direct_plan,
+    _first_post_touch_choch, _is_1h_reversal_allowed,
 )
 
 
@@ -529,3 +530,28 @@ def test_mss_direct_entry_plan_uses_poi_invalidation_and_minimum_rr():
     assert _mss_direct_plan(
         "LONG", 100, 95, 98, 101, 2, 103, min_rr=1.5
     ) is None
+
+
+
+def test_1h_countertrend_fallback_requires_recent_sweep_and_explicit_mode():
+    assert _is_1h_reversal_allowed("1H", "BEARISH", "LONG", True, True)
+    assert _is_1h_reversal_allowed("1H", "BULLISH", "SHORT", True, True)
+    assert _is_1h_reversal_allowed("1H", "NEUTRAL", "LONG", True, True)
+    assert not _is_1h_reversal_allowed("1H", "BEARISH", "LONG", False, True)
+    assert not _is_1h_reversal_allowed("1H", "BEARISH", "LONG", True, False)
+    assert not _is_1h_reversal_allowed("4H", "BEARISH", "LONG", True, True)
+    assert not _is_1h_reversal_allowed("1H", "BULLISH", "LONG", True, True)
+
+
+def test_countertrend_fallback_waits_for_post_touch_15m_choch():
+    structure = {
+        "events": [
+            {"kind": "CHOCH_UP", "index": 4, "swing_index": 3, "level": 101.0},
+            {"kind": "CHOCH_UP", "index": 8, "swing_index": 7, "level": 103.0},
+            {"kind": "CHOCH_DOWN", "index": 9, "swing_index": 8, "level": 99.0},
+        ]
+    }
+    result = _first_post_touch_choch([], structure, touch15=5, side="LONG")
+    assert result == {"index": 8, "swing_index": 7, "level": 103.0, "kind": "CHOCH_UP"}
+    assert _first_post_touch_choch([], structure, touch15=9, side="LONG") is None
+

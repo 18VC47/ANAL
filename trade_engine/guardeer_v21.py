@@ -600,6 +600,28 @@ def _first_post_touch_mss(bars15: list[dict], structure15: dict, touch15: int,
     return None
 
 
+def _first_post_touch_choch(bars15: list[dict], structure15: dict, touch15: int,
+                            side: str, max_wait: int = 48):
+    """Return the first completed 15m CHoCH in the reversal direction after a POI touch."""
+    wanted = "CHOCH_UP" if side == "LONG" else "CHOCH_DOWN"
+    for event in sorted(structure15.get("events", []), key=lambda x: int(x["index"])):
+        event_index = int(event["index"])
+        if event.get("kind") == wanted and touch15 < event_index <= touch15 + max_wait:
+            return {"index": event_index,
+                    "swing_index": int(event.get("swing_index", event_index)),
+                    "level": float(event["level"]), "kind": wanted}
+    return None
+
+
+def _is_1h_reversal_allowed(source_tf: str, four_hour_trend: str, side: str,
+                            allow_reversal: bool, recent_sweep: bool) -> bool:
+    """A 1H fallback may oppose 4H only when a recent liquidity raid is present."""
+    expected = "BULLISH" if side == "LONG" else "BEARISH"
+    return bool(allow_reversal and source_tf == "1H"
+                and four_hour_trend in ("BULLISH", "BEARISH", "NEUTRAL")
+                and four_hour_trend != expected and recent_sweep)
+
+
 def _rvol(values: list[float], means: list[float | None], index: int) -> float | None:
     if index < 0 or index >= len(values) or means[index] in (None, 0):
         return None
@@ -800,8 +822,9 @@ def _poi_post_touch_metrics(candles: list[dict], zone: dict, touch_index: int,
     }
 
 
-def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[dict], dict]:
-    """Generate causal 4H/1H POI -> 15m MSS -> 5m FVG-retest signals; sweep is an ablation, not a global prerequisite."""
+def generate_signals(candles5: list[dict], min_rr: float = 1.5,
+                     allow_1h_reversal: bool = False) -> tuple[list[dict], dict]:
+    """Generate 4H continuation signals plus an optional sweep-confirmed 1H reversal fallback."""
     if len(candles5) < 300:
         return [], {"status": "INSUFFICIENT_5M_HISTORY", "candles": len(candles5)}
     candles15 = aggregate_bars(candles5, 15)
@@ -1077,47 +1100,69 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 audit["status"] = "TOUCHED_WITHOUT_COMPLETED_HTF_CONTEXT"
                 break
             h4ctx = structure4h["snapshots"][h4i]
-            if h4ctx["trend"] != ("BULLISH" if side == "LONG" else "BEARISH"):
+            expected_trend = "BULLISH" if side == "LONG" else "BEARISH"
+            sweep_flags = long_sweep_flags if side == "LONG" else short_sweep_flags
+            sweep_window_start = max(0, i - 36)
+            recent_sweep_at_touch = any(
+                sweep_flags[k] for k in range(sweep_window_start, i + 1)
+            )
+            countertrend_1h = _is_1h_reversal_allowed(
+                zone["source_tf"], h4ctx["trend"], side,
+                allow_1h_reversal, recent_sweep_at_touch,
+            )
+            h4_aligned = h4ctx["trend"] == expected_trend
+            if not h4_aligned and not countertrend_1h:
                 diagnostics["first_touch_wrong_4h_bias"] += 1
                 audit["status"] = "TOUCHED_WRONG_4H_BIAS"
                 audit["four_hour_trend_at_touch"] = h4ctx["trend"]
                 break
-            # Four pillars: fractal/4H structure, bias, liquidity, relevant POI.
-            low_range, high_range = _active_dealing_range(structure4h, h4i)
-            if low_range is None or high_range is None:
-                audit["status"] = "TOUCHED_WITHOUT_ACTIVE_4H_RANGE"
-                break
-            midpoint = (low_range + high_range) / 2
-            if zone["source_tf"] == "1H":
-                poi_midpoint = (float(zone["full_low"]) + float(zone["full_high"])) / 2
-                if not low_range <= poi_midpoint <= high_range:
-                    diagnostics["one_hour_poi_outside_4h_range"] += 1
-                    audit["status"] = "TOUCHED_1H_POI_OUTSIDE_4H_RANGE"
+
+            # Continuation uses the 4H dealing range. A countertrend 1H fallback
+            # uses its own 1H range and is allowed only after a recent liquidity sweep.
+            if countertrend_1h:
+                low_range, high_range = _active_dealing_range(structure1h, h1i)
+                range_tf = "1H"
+                if low_range is None or high_range is None:
+                    audit["status"] = "REVERSAL_WITHOUT_ACTIVE_1H_RANGE"
                     break
+                if not recent_sweep_at_touch:
+                    diagnostics["one_hour_reversal_without_sweep"] += 1
+                    audit["status"] = "TOUCHED_1H_REVERSAL_WITHOUT_SWEEP"
+                    break
+            else:
+                low_range, high_range = _active_dealing_range(structure4h, h4i)
+                range_tf = "4H"
+                if low_range is None or high_range is None:
+                    audit["status"] = "TOUCHED_WITHOUT_ACTIVE_4H_RANGE"
+                    break
+                if zone["source_tf"] == "1H":
+                    poi_midpoint = (float(zone["full_low"]) + float(zone["full_high"])) / 2
+                    if not low_range <= poi_midpoint <= high_range:
+                        diagnostics["one_hour_poi_outside_4h_range"] += 1
+                        audit["status"] = "TOUCHED_1H_POI_OUTSIDE_4H_RANGE"
+                        break
+
+            midpoint = (low_range + high_range) / 2
             in_pd = close <= midpoint if side == "LONG" else close >= midpoint
             if not in_pd:
                 audit["status"] = "TOUCHED_OUTSIDE_PREMIUM_DISCOUNT_SIDE"
-                audit["four_hour_dealing_range_low"] = round(low_range, 2)
-                audit["four_hour_dealing_range_high"] = round(high_range, 2)
+                audit["analysis_range_tf"] = range_tf
+                audit["analysis_range_low"] = round(low_range, 2)
+                audit["analysis_range_high"] = round(high_range, 2)
                 break
-            # The relevant liquidity raid must occur at or shortly before the POI tap.
-            sweep_flags = long_sweep_flags if side == "LONG" else short_sweep_flags
-            sweep_window_start = max(0, i - 36)  # previous three hours of 5m candles
-            recent_sweep_at_touch = any(
-                sweep_flags[k] for k in range(sweep_window_start, i + 1)
-            )
-            # Lecture 6 has POIs that do not require the same external sweep sequence.
-            # Do not globally reject every HTF POI touch without a recent sweep.
             if not recent_sweep_at_touch:
                 diagnostics["poi_touch_without_recent_sweep"] += 1
             touch_index = i
             audit["status"] = "POI_TOUCH_CONTEXT_CONFIRMED"
             audit["four_hour_trend_at_touch"] = h4ctx["trend"]
-            audit["four_hour_dealing_range_low"] = round(low_range, 2)
-            audit["four_hour_dealing_range_high"] = round(high_range, 2)
+            audit["analysis_range_tf"] = range_tf
+            audit["analysis_range_low"] = round(low_range, 2)
+            audit["analysis_range_high"] = round(high_range, 2)
             audit["premium_discount_aligned"] = True
             audit["liquidity_sweep_seen_at_touch"] = recent_sweep_at_touch
-            zone = {**zone, "effective_low": lo, "effective_high": hi}
+            audit["countertrend_1h_fallback"] = countertrend_1h
+            zone = {**zone, "effective_low": lo, "effective_high": hi,
+                    "countertrend_1h": countertrend_1h, "analysis_range_tf": range_tf}
             diagnostics["poi_first_touches"] += 1
             break
         if touch_index is None:
@@ -1135,7 +1180,11 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
         ) - 1  # 15m candle containing the POI tap; exclude it from post-touch pivots.
         if touch15 < 0:
             continue
-        mss = _first_post_touch_mss(candles15, structure15, touch15, side)
+        mss = (
+            _first_post_touch_choch(candles15, structure15, touch15, side)
+            if zone.get("countertrend_1h") else
+            _first_post_touch_mss(candles15, structure15, touch15, side)
+        )
         if mss is None:
             diagnostics["no_15m_mss"] += 1
             audit["status"] = "TOUCHED_NO_15M_MSS"
@@ -1177,7 +1226,10 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 if direct_h4i >= 0 else "NEUTRAL"
             )
             expected_trend = "BULLISH" if side == "LONG" else "BEARISH"
-            if direct_h4_trend != expected_trend:
+            direct_countertrend_1h = bool(
+                zone.get("countertrend_1h") and direct_h4_trend != expected_trend
+            )
+            if direct_h4_trend != expected_trend and not direct_countertrend_1h:
                 diagnostics["mss_direct_wrong_4h_bias"] += 1
             elif direct_d1i < 0:
                 diagnostics["mss_direct_missing_daily_context"] += 1
@@ -1230,6 +1282,24 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                     direct_target = max(
                         (x for x in direct_targets if x < direct_entry), default=None
                     )
+
+                if direct_target is None and direct_h1i >= 0:
+                    if side == "LONG":
+                        h1_targets = [
+                            p["price"] for p in structure1h["highs"]
+                            if p["confirm_index"] <= direct_h1i and p["price"] > direct_entry
+                            and not any(_v(candles1h[k], "h") >= p["price"]
+                                        for k in range(p["confirm_index"] + 1, direct_h1i + 1))
+                        ]
+                        direct_target = min(h1_targets, default=None)
+                    else:
+                        h1_targets = [
+                            p["price"] for p in structure1h["lows"]
+                            if p["confirm_index"] <= direct_h1i and p["price"] < direct_entry
+                            and not any(_v(candles1h[k], "l") <= p["price"]
+                                        for k in range(p["confirm_index"] + 1, direct_h1i + 1))
+                        ]
+                        direct_target = max(h1_targets, default=None)
 
                 plan = (
                     _mss_direct_plan(
@@ -1305,13 +1375,20 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                         "stop": plan["stop"], "target": plan["target"],
                         "planned_rr": plan["planned_rr"],
                         "poi_module": zone["kind"], "poi_tf": zone["source_tf"],
+                        "countertrend_1h_fallback": direct_countertrend_1h,
+                        "analysis_range_tf": zone.get("analysis_range_tf", "4H"),
                         "poi_zone": [poi_low, poi_high], "entry_zone": None,
                         "poi_created_index": zone["created_index"],
                         "poi_source_start_index": zone["source_start_index"],
                         "touch_index": touch_index, "mss_15m_index": mss["index"],
                         "mss_15m_swing_index": mss["swing_index"],
                         "mss_15m_level": mss["level"],
-                        "retest_confirmation": "15M_MSS_DIRECT_NO_5M_FVG",
+                        "retest_confirmation": (
+                            "15M_CHOCH_1H_REVERSAL" if direct_countertrend_1h
+                            else "15M_MSS_DIRECT_NO_5M_FVG"
+                        ),
+                        "countertrend_1h_fallback": direct_countertrend_1h,
+                        "analysis_range_tf": zone.get("analysis_range_tf", "4H"),
                         "ema25_50_aligned": direct_ema_long if side == "LONG" else direct_ema_short,
                         "ema_stack_and_price_aligned": (
                             direct_ema_price_long if side == "LONG" else direct_ema_price_short
@@ -1542,6 +1619,8 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5) -> tuple[list[di
                 "entry_reference": entry_mid, "stop": stop, "target": float(target),
                 "planned_rr": round(planned_rr, 4),
                 "poi_module": zone["kind"], "poi_tf": zone["source_tf"],
+                "countertrend_1h_fallback": bool(zone.get("countertrend_1h")),
+                "analysis_range_tf": zone.get("analysis_range_tf", "4H"),
                 "poi_zone": [poi_low, poi_high], "entry_zone": list(entry_zone),
                 "poi_created_index": zone["created_index"],
                 "poi_source_start_index": zone["source_start_index"],

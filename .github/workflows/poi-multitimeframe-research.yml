@@ -1,0 +1,70 @@
+name: ChartLab Multi-Timeframe POI Reversal Research
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/multitimeframe-poi-v1]
+    paths:
+      - 'trade_engine/guardeer_v21.py'
+      - 'trade_engine/guardeer_v21_validation.py'
+      - 'trade_engine/poi_visual_reports.py'
+      - 'trade_engine/research_market_data.py'
+      - 'tests/**'
+      - '.github/workflows/poi-multitimeframe-research.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chartlab-multitimeframe-poi-research
+  cancel-in-progress: false
+
+jobs:
+  test-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install test runner
+        run: python -m pip install --upgrade pytest
+
+      - name: Run complete test suite
+        run: python -m pytest -q
+
+      - name: Run two-year 5M validation with 1H reversal fallback enabled
+        run: |
+          python trade_engine/guardeer_v21_validation.py \
+            --days 730 \
+            --max-candles 220000 \
+            --fee-bps 5 \
+            --slippage-bps 2 \
+            --allow-1h-reversal \
+            --output-dir reports/poi_reversal_v1
+
+      - name: Upload POI lifecycle, backtest and chart reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chartlab-multitimeframe-poi-reversal
+          path: |
+            reports/poi_reversal_v1/guardeer_v2_1_report.json
+            reports/poi_reversal_v1/guardeer_v2_1_signals.csv
+            reports/poi_reversal_v1/guardeer_v2_1_poi_lifecycle.csv
+            reports/poi_reversal_v1/guardeer_v2_1_test_trades.csv
+            reports/poi_reversal_v1/guardeer_v2_1_poi_trade_charts.html
+            reports/poi_reversal_v1/guardeer_v2_1_poi_lifecycle_charts.html
+            reports/poi_reversal_v1/guardeer_v2_1_midpoint_only_test_trades.csv
+            reports/poi_reversal_v1/guardeer_v2_1_midpoint_only_trade_charts.html
+            reports/poi_reversal_v1/guardeer_v2_1_mss_direct_test_trades.csv
+            reports/poi_reversal_v1/guardeer_v2_1_mss_direct_trade_charts.html
+          if-no-files-found: warn
+          retention-days: 30

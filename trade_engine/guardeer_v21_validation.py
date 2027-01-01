@@ -26,13 +26,17 @@ def main() -> None:
     parser.add_argument("--max-candles", type=int, default=220000)
     parser.add_argument("--fee-bps", type=float, default=5.0)
     parser.add_argument("--slippage-bps", type=float, default=2.0)
+    parser.add_argument("--allow-1h-reversal", action="store_true",
+                        help="Enable 1H countertrend fallback only after recent sweep + 15M CHoCH")
     parser.add_argument("--output-dir", default="reports/guardeer_v2_1")
     args = parser.parse_args()
 
     candles = fetch_history("5m", days=args.days, max_candles=args.max_candles)
     if len(candles) < 5000:
         raise RuntimeError(f"Only {len(candles)} completed 5m candles retrieved")
-    signals, diagnostics = generate_signals(candles)
+    signals, diagnostics = generate_signals(
+        candles, allow_1h_reversal=args.allow_1h_reversal
+    )
     midpoint_close_signals = diagnostics.pop("midpoint_close_only_signals", [])
     mss_direct_signals = diagnostics.pop("mss_direct_signals", [])
     poi_journal = diagnostics.pop("poi_journal", [])
@@ -58,6 +62,10 @@ def main() -> None:
         "candidate_signals": len(midpoint_close_signals),
         "report": midpoint_report,
     }
+    report["signal_mode"] = {
+        "allow_1h_reversal": args.allow_1h_reversal,
+        "reversal_rule": "1H POI opposite/neutral to 4H is eligible only after a recent liquidity sweep and a completed 15M CHoCH in the entry direction.",
+    }
     report["poi_lifecycle"] = summarise_poi_journal(poi_journal)
     report["start_utc"] = iso(candles[0]["t"])
     report["end_utc"] = iso(candles[-1]["close_t"])
@@ -81,7 +89,8 @@ def main() -> None:
 
     signal_path = out / "guardeer_v2_1_signals.csv"
     signal_fields = [
-        "signal_index", "side", "poi_module", "poi_tf", "poi_created_index",
+        "signal_index", "side", "poi_module", "poi_tf",
+        "countertrend_1h_fallback", "analysis_range_tf", "poi_created_index",
         "touch_index", "mss_15m_index", "fvg_5m_index", "planned_rr",
         "ema_1h_aligned", "ema25_50_aligned", "ema_stack_and_price_aligned",
         "rvol_5m", "taker_buy_ratio", "taker_pressure",
@@ -103,7 +112,8 @@ def main() -> None:
     with trades_path.open("w", newline="", encoding="utf-8") as f:
         fields = [
             "variant", "entry_time_utc", "exit_time_utc", "side", "poi_module",
-            "poi_tf", "entry", "stop", "target", "exit", "outcome",
+            "poi_tf", "countertrend_1h_fallback", "analysis_range_tf",
+            "entry", "stop", "target", "exit", "outcome",
             "gross_pnl_1000", "costs_1000", "net_pnl_1000", "net_pnl_10000",
             "risk_inr_at_1000_notional", "stop_distance_pct",
             "position_notional_for_100_inr_risk", "net_pnl_for_100_inr_risk",
@@ -185,6 +195,7 @@ def main() -> None:
 
     print("GUARDEER_V2_1_SUMMARY=" + json.dumps({
         "report": str(report_path),
+        "allow_1h_reversal": args.allow_1h_reversal,
         "signals_csv": str(signal_path),
         "poi_lifecycle_csv": str(poi_path),
         "test_trades_csv": str(trades_path),

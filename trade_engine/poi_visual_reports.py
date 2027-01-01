@@ -27,6 +27,8 @@ def summarise_poi_journal(rows):
     touched = 0
     eligible = 0
     fully_mitigated = 0
+    mitigated_before_touch = 0
+    mitigated_at_first_touch = 0
     reacted = 0
     signals = 0
     for row in rows:
@@ -40,6 +42,8 @@ def summarise_poi_journal(rows):
         was_touched = row.get("first_touch_index") is not None
         touched += int(was_touched)
         fully_mitigated += int(bool(row.get("fully_mitigated_within_24h")))
+        mitigated_before_touch += int(status == "FULLY_MITIGATED_BEFORE_FIRST_TOUCH")
+        mitigated_at_first_touch += int(status == "FULLY_MITIGATED_AT_FIRST_TOUCH")
         reacted += int(row.get("first_reaction_within_12h_index") is not None)
         signals += int(status == "TRADE_SIGNAL_CREATED")
     return {
@@ -49,6 +53,8 @@ def summarise_poi_journal(rows):
         "never_touched_or_not_observed": max(0, eligible - touched),
         "first_touch_rate_pct": round(100.0 * touched / eligible, 2) if eligible else None,
         "fully_mitigated_within_24h": fully_mitigated,
+        "fully_mitigated_before_first_touch": mitigated_before_touch,
+        "fully_mitigated_at_first_touch": mitigated_at_first_touch,
         "reaction_beyond_zone_within_12h": reacted,
         "trade_signals_created": signals,
         "status_counts": dict(sorted(statuses.items())),
@@ -80,8 +86,10 @@ def write_poi_lifecycle_csv(rows, path):
         "fvg_first_retest_index", "entry_zone", "planned_rr", "stop", "target",
         "post_touch_bars_observed", "post_touch_24h_max_favourable_pct",
         "post_touch_24h_max_adverse_pct", "first_reaction_within_12h_index",
-        "full_mitigation_index", "close_invalidation_index",
-        "fully_mitigated_within_24h", "close_invalidated_within_24h",
+        "full_mitigation_index", "full_mitigation_time",
+        "full_mitigation_at_first_touch", "close_invalidated_at_full_mitigation",
+        "close_invalidation_index", "fully_mitigated_within_24h",
+        "close_invalidated_within_24h",
         "fvg_confluence", "bpr_confluence", "volume_imbalance_confluence",
     ]
     extras = sorted({key for row in rows for key in row} - set(preferred))
@@ -141,6 +149,10 @@ def write_poi_touch_charts_html(candles, poi_rows, path, max_charts=24):
             anchor = int(touch)
             start = max(0, anchor - 48)
             end = min(len(candles), max(anchor + 73, start + 2))
+        elif mitigation is not None:
+            anchor = int(mitigation)
+            start = max(0, anchor - 48)
+            end = min(len(candles), max(anchor + 25, start + 2))
         elif invalid is not None:
             anchor = int(invalid)
             start = max(0, anchor - 48)

@@ -146,7 +146,7 @@ def main() -> None:
         matrix_csv = out / "topdown_entry_matrix_test_trades.csv"
         matrix_fields = [
             "model", "entry_time_utc", "exit_time_utc", "entry_tf", "setup_type",
-            "side", "poi_tf", "poi_module", "entry", "stop", "target", "exit",
+            "side", "poi_tf", "poi_module", "poi_path", "entry", "stop", "target", "exit",
             "outcome", "net_pnl_10000", "net_pnl_for_100_inr_risk", "net_r",
             "planned_rr", "daily_aligned", "h4_aligned", "h1_aligned",
             "recent_liquidity_sweep", "context_score",

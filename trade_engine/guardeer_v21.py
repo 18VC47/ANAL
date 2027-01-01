@@ -604,7 +604,8 @@ def _first_post_touch_choch(bars15: list[dict], structure15: dict, touch15: int,
                             side: str, max_wait: int = 48):
     """Return the first completed 15m CHoCH in the reversal direction after a POI touch."""
     wanted = "CHOCH_UP" if side == "LONG" else "CHOCH_DOWN"
-    for event in sorted(structure15.get("events", []), key=lambda x: int(x["index"])):
+    # structure_map emits events in chronological order; no per-zone sorting required.
+    for event in structure15.get("events", []):
         event_index = int(event["index"])
         if event.get("kind") == wanted and touch15 < event_index <= touch15 + max_wait:
             return {"index": event_index,
@@ -1281,7 +1282,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                 (candles1h, structure1h, touch_h1i),
                             ]
                             for src_bars, src_structure, src_idx in source_sets:
-                                pivots = src_structure["highs"] if side == "LONG" else src_structure["lows"]
+                                pivots = (src_structure["highs"] if side == "LONG" else src_structure["lows"])[-48:]
                                 for pivot in pivots:
                                     if int(pivot["confirm_index"]) > src_idx:
                                         continue

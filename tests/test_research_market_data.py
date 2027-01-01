@@ -65,8 +65,8 @@ def test_download_archive_rows_reads_all_binance_kline_columns(monkeypatch):
 def test_archive_history_uses_only_completed_current_month_daily_files(monkeypatch):
     end = int(datetime(2024, 2, 3, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
     start = end - 2 * 86_400_000
-    feb1 = int(datetime(2024, 2, 1, tzinfo=timezone.utc).timestamp() * 1000)
-    feb2 = int(datetime(2024, 2, 2, tzinfo=timezone.utc).timestamp() * 1000)
+    feb1 = int(datetime(2024, 2, 1, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    feb2 = int(datetime(2024, 2, 2, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
     today = int(datetime(2024, 2, 3, tzinfo=timezone.utc).timestamp() * 1000)
     calls = []
 

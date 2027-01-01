@@ -18,7 +18,7 @@ Status: research-only; no live alerts, order execution, or production scanner ch
 - **Fresh FVG-confluent OB:** the FVG-overlapping wick portion is the retest geometry.
 - **AOB or OB after the associated FVG is fully filled:** use the full grouped block and its 50% mean threshold.
 - **First touch:** the first 5M candle whose range intersects the active retest geometry, or crosses its required 50% mean threshold. A failed first touch is not re-labelled as a later fresh retest.
-- **Full mitigation:** price wicks through the far edge of the complete grouped block. This is recorded separately from a close-based invalidation.
+- **Full mitigation:** price wicks through the far edge of the complete grouped block. If this happens before a valid retest, the POI is consumed and cannot be treated as fresh. If it happens on the first touch candle, it is recorded as a full mitigation at first touch. This is separate from a close-based invalidation.
 - **Invalidation:** a completed 5M close beyond the far edge of the full block before a valid touch or before the MSS/entry sequence completes.
 - **Untouched:** no observed intersection within the 12-day observation window. Zones near the end of the dataset are marked as right-censored rather than counted as confirmed untouched observations.
 

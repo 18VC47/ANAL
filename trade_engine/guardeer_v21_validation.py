@@ -162,7 +162,8 @@ def main() -> None:
                         "exit_time_utc": iso(candles[trade["exit_i"]]["t"]),
                         **trade,
                     })
-\n    poi_path = write_poi_lifecycle_csv(
+
+    poi_path = write_poi_lifecycle_csv(
         poi_journal, out / "guardeer_v2_1_poi_lifecycle.csv"
     )
 
@@ -305,7 +306,10 @@ def main() -> None:
             }
             for name, value in midpoint_report.get("strategies", {}).items()
         },
-        "topdown_entry_matrix_report": str(out / "topdown_entry_matrix_report.json") if args.topdown_entry_matrix else None,\n        "topdown_entry_matrix_models": {name: model["segments"] for name, model in topdown_report.get("models", {}).items()},\n        "topdown_entry_matrix_selection": topdown_report.get("selection"),\n        "poi_lifecycle_charts_html": str(poi_chart_path),
+        "topdown_entry_matrix_report": str(out / "topdown_entry_matrix_report.json") if args.topdown_entry_matrix else None,
+        "topdown_entry_matrix_models": {name: model["segments"] for name, model in topdown_report.get("models", {}).items()},
+        "topdown_entry_matrix_selection": topdown_report.get("selection"),
+        "poi_lifecycle_charts_html": str(poi_chart_path),
         "poi_lifecycle": report["poi_lifecycle"],
         "candles": len(candles),
         "diagnostics": diagnostics,

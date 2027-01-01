@@ -41,3 +41,25 @@ The earlier baseline rejected every 1H POI whose direction did not match the cur
 - No strategy is labelled profitable unless the independent holdout has adequate sample size, positive expectancy after costs, PF at least 1.05 and acceptable drawdown. Thin samples remain inconclusive.
 - A successful test suite confirms software behavior, not trading profitability.
 
+## First full-run findings (2025-01-01 to 2026-12-31)
+
+Workflow run: https://github.com/18VC47/ANAL/actions/runs/53187137833
+
+- Dataset: 210,007 completed 5M candles.
+- POI detector: 432 zones total (378 1H OB, 293 1H AOB, 54 4H OB and 41 4H AOB were reported by the engine's zone counters; note that these counters overlap zone-generation stages and are not an exclusive final-POI count).
+- The strict 5M FVG-retest strategy produced only 5 signals overall. All 5 came from 1H POIs; none came from a 4H POI.
+- The strict baseline had 2 train trades, 1 validation trade and 0 untouched-test trades. It cannot be evaluated as profitable.
+- The separate 15M MSS-direct ablation produced 31 candidate signals: 19 train trades, 6 validation trades and 5 test trades.
+- MSS-direct untouched test: 2 wins / 3 losses, 40% win rate, PF 1.0707, expectancy +0.0193R, max drawdown 3.315%, and net +₹30.57 on a fixed ₹10,000 position notional after the configured fees/slippage.
+- The same MSS-direct variant was negative in train (PF 0.7523, expectancy -0.5353R, net -₹314.25 per ₹10,000 notional) and validation (PF 0.0071, expectancy -0.9786R, net -₹473.53 per ₹10,000 notional). The small positive test result is not evidence of a durable edge.
+- Recent 10-day POI journal (22–31 Dec 2026 IST): 7 first-touch events, all from 1H POIs. Five failed the premium/discount context check; one short AOB was a midpoint-only FVG retest candidate, and one short AOB failed midpoint reclaim. The 27 Dec candidate showed +4.21% favourable and +1.30% adverse excursion over the observation window, but it was not a valid strict-entry trade. The 30 Dec short AOB showed only +0.06% favourable against +7.45% adverse excursion. Excursions are not trade P&L.
+- Interpretation: the new reversal path is too sparse to validate, and the strict pipeline still produces no 4H-originated trade signals. Adding EMA/RVOL filters at this stage only reduces sample size further.
+
+## Decision and next engineering priorities
+
+**Decision: NOT PROFITABLE / NOT VALIDATED. Do not enable alerts for live execution or trade real money from this version.**
+
+1. Audit why the 4H OB/AOB zones do not become trade signals. Build a zone-by-zone rejection report by source timeframe and replay the last 10 days as chart-linked examples.
+2. Fix the POI lifecycle/entry path before adding more confluence filters. Distinguish: touch through mean, full mitigation at touch, close invalidation, no post-touch CHoCH/MSS, FVG invalidation, midpoint reclaim failure and poor RR.
+3. Implement the lecture-defined Breaker / Mitigation / Rejection / Reclaim block types as separate detectors, each with unit tests and example fixtures from the supplied lecture material.
+4. Re-run a larger chronological sample after the above corrections. Require a materially larger holdout (at least 30 trades, preferably 50+) and positive train, validation and test expectancy after costs; then paper-trade before any real-money decision.

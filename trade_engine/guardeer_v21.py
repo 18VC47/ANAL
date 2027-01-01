@@ -1021,7 +1021,9 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
             diagnostics["zones_considered"] += 1
             continue
         diagnostics["zones_considered"] += 1
-        touch_index = None
+        touch_index = None  # strict legacy-path touch (requires 4H bias/PD gates)
+        matrix_touch_index = None  # independent top-down research touch (context gates tested separately)
+        matrix_zone = None
         full_zone = (float(zone["full_low"]), float(zone["full_high"]))
         overlap_zone = (float(zone["low"]), float(zone["high"]))
         # An OB whose associated FVG was already mitigated uses the full block;
@@ -1122,6 +1124,9 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                 touched = _v(bar, "l") <= hi and _v(bar, "h") >= lo
             if not touched:
                 continue
+            if enable_topdown_matrix and matrix_touch_index is None:
+                matrix_touch_index = i
+                matrix_zone = {**zone, "effective_low": lo, "effective_high": hi}
             # The first geometric touch consumes this POI. Context failure must not
             # allow a later retest to be cherry-picked as a fresh setup.
             audit.update({
@@ -1207,7 +1212,7 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                     "countertrend_1h": countertrend_1h, "analysis_range_tf": range_tf}
             diagnostics["poi_first_touches"] += 1
             break
-        if touch_index is None:
+        if touch_index is None and matrix_touch_index is None:
             if audit["status"] == "PENDING":
                 audit["status"] = (
                     "UNTOUCHED_EXPIRED" if end >= start + max_poi_wait
@@ -1216,40 +1221,48 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                 audit["touch_window_complete"] = end >= start + max_poi_wait
                 audit["bars_observed_for_touch"] = max(0, end - start)
             continue
+        if matrix_touch_index is None and touch_index is not None:
+            matrix_touch_index = touch_index
+            matrix_zone = {**zone, "effective_low": audit.get("effective_low", zone["low"]),
+                           "effective_high": audit.get("effective_high", zone["high"])}
 
         # Independent top-down entry matrix: a POI touch is not discarded merely
         # because the legacy 15M -> 5M FVG-retest chain later fails. Daily/4H/1H
         # define context; 30M/15M/5M define three separately backtested entries.
-        if enable_topdown_matrix and audit.get("status") != "FULLY_MITIGATED_AT_FIRST_TOUCH":
+        if enable_topdown_matrix and matrix_matrix_touch_index is not None:
             touch_h4i, touch_h1i, touch_d1i = (
-                h4_to_5[touch_index], h1_to_5[touch_index], d1_to_5[touch_index]
+                h4_to_5[matrix_touch_index], h1_to_5[matrix_touch_index], d1_to_5[matrix_touch_index]
             )
             if touch_h4i >= 0 and touch_h1i >= 0 and touch_d1i >= 0:
                 h4_trend_touch = structure4h["snapshots"][touch_h4i]["trend"]
                 h1_trend_touch = structure1h["snapshots"][touch_h1i]["trend"]
                 expected = "BULLISH" if side == "LONG" else "BEARISH"
-                countertrend = h4_trend_touch not in (expected, "NEUTRAL")
+                countertrend = h4_trend_touch != expected
                 sweep_flags_touch = long_sweep_flags if side == "LONG" else short_sweep_flags
                 recent_sweep_touch = any(
-                    sweep_flags_touch[k] for k in range(max(0, touch_index - 36), touch_index + 1)
+                    sweep_flags_touch[k] for k in range(max(0, matrix_touch_index - 36), matrix_touch_index + 1)
                 )
                 h4_range_touch = _active_dealing_range(structure4h, touch_h4i)
                 h1_range_touch = _active_dealing_range(structure1h, touch_h1i)
-                range_touch = h4_range_touch if zone["source_tf"] == "4H" else h1_range_touch
+                range_touch = (
+                    h1_range_touch
+                    if matrix_zone["source_tf"] == "1H" and countertrend
+                    else h4_range_touch
+                )
                 range_ok = range_touch[0] is not None and range_touch[1] is not None
-                if zone["source_tf"] == "1H" and h4_range_touch[0] is not None:
-                    poi_center = (float(zone["full_low"]) + float(zone["full_high"])) / 2
+                if matrix_zone["source_tf"] == "1H" and not countertrend and h4_range_touch[0] is not None:
+                    poi_center = (float(matrix_zone["full_low"]) + float(matrix_zone["full_high"])) / 2
                     range_ok = range_ok and h4_range_touch[0] <= poi_center <= h4_range_touch[1]
                 if range_ok and (not countertrend or recent_sweep_touch):
                     # The zone itself must be in the correct parent dealing-range
                     # half. We deliberately do NOT use the touch candle's close as
                     # the PD test; that wrongly rejects deep, valid mitigation taps.
                     source_mid = (float(range_touch[0]) + float(range_touch[1])) / 2
-                    poi_center = (float(zone["full_low"]) + float(zone["full_high"])) / 2
+                    poi_center = (float(matrix_zone["full_low"]) + float(matrix_zone["full_high"])) / 2
                     location_aligned = poi_center <= source_mid if side == "LONG" else poi_center >= source_mid
-                    touch15_idx = bisect_right(close15_times, int(candles5[touch_index]["close_t"])) - 1
-                    touch30_idx = bisect_right(close30_times, int(candles5[touch_index]["close_t"])) - 1
-                    touch5_idx = touch_index
+                    touch15_idx = bisect_right(close15_times, int(candles5[matrix_touch_index]["close_t"])) - 1
+                    touch30_idx = bisect_right(close30_times, int(candles5[matrix_touch_index]["close_t"])) - 1
+                    touch5_idx = matrix_touch_index
                     reversal_shift_15 = (
                         _first_post_touch_prior_swing_break(candles15, structure15, touch15_idx, side, 48)
                         if countertrend and touch15_idx >= 0 else None
@@ -1293,14 +1306,14 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                             signal_index = bisect_right(
                                 close5_times, int(tf_bars[confirm_idx]["close_t"])
                             ) - 1
-                            if signal_index <= touch_index or signal_index >= len(candles5) - 300:
+                            if signal_index <= matrix_touch_index or signal_index >= len(candles5) - 300:
                                 continue
                             # Full-block mitigation at any later point consumes the POI.
-                            full_low, full_high = float(zone["full_low"]), float(zone["full_high"])
-                            if any(
+                            full_low, full_high = float(matrix_zone["full_low"]), float(matrix_zone["full_high"])
+                            if matrix_zone["kind"] in ("OB", "AOB") and any(
                                 (_v(candles5[k], "l") <= full_low if side == "LONG"
                                  else _v(candles5[k], "h") >= full_high)
-                                for k in range(touch_index + 1, signal_index + 1)
+                                for k in range(matrix_touch_index + 1, signal_index + 1)
                             ):
                                 continue
                             atr_value = atr5[signal_index]
@@ -1363,9 +1376,9 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                     "signal_index": signal_index, "side": side,
                                     "entry_tf": entry_tf, "setup_type": "SWEEP_PLUS_15M_PRIOR_SWING_SHIFT" if countertrend else "HTF_CONTINUATION_PRIOR_SWING_BREAK",
                                     "confirmation_rule": "15M prior swing break after sweep" if countertrend and entry_tf == "15M" else "prior confirmed swing break",
-                                    "poi_tf": zone["source_tf"], "poi_module": zone["kind"],
-                                    "poi_created_index": int(zone["created_index"]),
-                                    "touch_index": int(touch_index),
+                                    "poi_tf": matrix_zone["source_tf"], "poi_module": matrix_zone["kind"],
+                                    "poi_created_index": int(matrix_zone["created_index"]),
+                                    "matrix_touch_index": int(matrix_touch_index),
                                     "confirmation_index": confirm_idx,
                                     "confirmation_level": float(confirmation["level"]),
                                     "entry_reference": signal_entry_ref,
@@ -1383,6 +1396,10 @@ def generate_signals(candles5: list[dict], min_rr: float = 1.5,
                                     "recent_liquidity_sweep": bool(recent_sweep_touch),
                                     "poi_location_aligned": bool(location_aligned),
                                 })
+
+        # Legacy strategy still uses its stricter 4H continuation / gated reversal path.
+        if touch_index is None:
+            continue
 
         touch15 = bisect_right(
             [int(x["t"]) for x in candles15], int(candles5[touch_index]["t"])

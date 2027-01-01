@@ -35,7 +35,7 @@ def summarise_poi_journal(rows):
         status = str(row.get("status", "UNKNOWN"))
         by_tf[tf][status] += 1
         by_kind[kind][status] += 1
-        if status != "INSUFFICIENT_FORWARD_DATA":
+        if status not in ("INSUFFICIENT_FORWARD_DATA", "UNTOUCHED_AT_DATA_END", "PENDING"):
             eligible += 1
         was_touched = row.get("first_touch_index") is not None
         touched += int(was_touched)
@@ -105,8 +105,8 @@ def _price_y(price, low, high, top, plot_h):
     return top + (high - float(price)) / span * plot_h
 
 
-def _vertical_marker(index, start, step, top, plot_h, label, stroke):
-    x = (int(index) - start + 0.5) * step
+def _vertical_marker(index, start, step, left, top, plot_h, label, stroke):
+    x = left + (int(index) - start + 0.5) * step
     return (
         f'<line x1="{x:.2f}" y1="{top}" x2="{x:.2f}" y2="{top + plot_h}" '
         f'stroke="{stroke}" stroke-width="1.5" stroke-dasharray="5 4">'
@@ -231,7 +231,7 @@ def write_trade_charts_html(candles, trades, path, max_charts=18):
         ):
             idx = trade.get(key)
             if idx is not None and first <= int(idx) < last:
-                parts.append(_vertical_marker(int(idx), first, step, top, plot_h, label, color))
+                parts.append(_vertical_marker(int(idx), first, step, left, top, plot_h, label, color))
         start_time = _iso_ms(sample[0]["t"])
         end_time = _iso_ms(sample[-1]["close_t"])
         parts.append(

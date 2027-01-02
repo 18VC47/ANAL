@@ -19,7 +19,7 @@
       }
     ]
   },
-  "last_scan": "2027-01-02T00:04:52.078656+05:30",
+  "last_scan": "2027-01-02T05:35:01.477722+05:30",
   "snapshots": [
     {
       "time": "2026-12-25T03:07:53.571133+05:30",
@@ -1544,6 +1544,45 @@
         },
         "45m": {
           "price": 49203.07,
+          "trend": "Bearish"
+        }
+      }
+    },
+    {
+      "time": "2027-01-02T05:35:01.477702+05:30",
+      "engine": "dual_regime_v3_train_validate_test",
+      "backtest_status": "complete",
+      "timeframes": {
+        "5m": {
+          "price": 47381.01,
+          "trend": "Bearish"
+        },
+        "15m": {
+          "price": 47381.01,
+          "trend": "Bearish"
+        },
+        "30m": {
+          "price": 47381.01,
+          "trend": "Bearish"
+        },
+        "1h": {
+          "price": 47381.01,
+          "trend": "Bearish"
+        },
+        "2h": {
+          "price": 47381.01,
+          "trend": "Bearish"
+        },
+        "4h": {
+          "price": 47381.01,
+          "trend": "Bearish"
+        },
+        "1d": {
+          "price": 47381.01,
+          "trend": "Bearish"
+        },
+        "45m": {
+          "price": 47381.01,
           "trend": "Bearish"
         }
       }
